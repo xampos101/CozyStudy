@@ -1,0 +1,192 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+  --font-chivo-mono: var(--font-chivo-mono);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  /* CozyStudy exact palette: #813405, #d45113, #f9a03f, #f8dda4, #ddf9c1 */
+  --color-rust-brown: #813405;
+  --color-rust-brown-50: #fdf5f0;
+  --color-rust-brown-100: #f5e0d4;
+  --color-rust-brown-200: #e8c4a8;
+  --color-rust-brown-300: #c98b5c;
+  --color-rust-brown-400: #a85f2a;
+  --color-rust-brown-500: #813405;
+  --color-rust-brown-600: #6b2b04;
+  --color-rust-brown-700: #552203;
+  --color-rust-brown-800: #3f1a02;
+  --color-rust-brown-900: #2d1201;
+  --color-rust-brown-950: #1a0a01;
+  --color-spicy-orange: #d45113;
+  --color-carrot-orange: #f9a03f;
+  --color-soft-peach: #f8dda4;
+  --color-soft-peach-50: #fefcf5;
+  --color-soft-peach-100: #fdf8eb;
+  --color-soft-peach-200: #f8dda4;
+  --color-tea-green: #ddf9c1;
+  --color-tea-green-50: #f4fdee;
+  --color-tea-green-100: #ddf9c1;
+  --color-tea-green-600: #a8e86a;
+  --color-carrot-orange-50: #fff8f0;
+  --color-carrot-orange-100: #ffedd9;
+}
+
+:root {
+  --radius: 0.75rem;
+  /* Light mode: Soft peach / warm backgrounds */
+  --background: #fdf8eb;
+  --foreground: #2d1201;
+  --card: #fefcf5;
+  --card-foreground: #2d1201;
+  --popover: #fefcf5;
+  --popover-foreground: #2d1201;
+  /* Primary: Rust Brown #813405 */
+  --primary: #813405;
+  --primary-foreground: #ffffff;
+  /* Secondary: Spicy Orange #d45113 */
+  --secondary: #d45113;
+  --secondary-foreground: #ffffff;
+  --muted: #f8dda4;
+  --muted-foreground: #552203;
+  /* Accent: Tea Green #ddf9c1 */
+  --accent: #ddf9c1;
+  --accent-foreground: #2d1201;
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: #e8c4a8;
+  --input: #e8c4a8;
+  --ring: #813405;
+  --chart-1: #813405;
+  --chart-2: #d45113;
+  --chart-3: #f9a03f;
+  --chart-4: #ddf9c1;
+  --chart-5: #f8dda4;
+  --sidebar: #fdf8eb;
+  --sidebar-foreground: #2d1201;
+  --sidebar-primary: #813405;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f8dda4;
+  --sidebar-accent-foreground: #2d1201;
+  --sidebar-border: #e8c4a8;
+  --sidebar-ring: #813405;
+}
+
+.dark {
+  /* Dark mode: Rust brown dark */
+  --background: #1a0a01;
+  --foreground: #fdf8eb;
+  --card: #2d1201;
+  --card-foreground: #fdf8eb;
+  --popover: #2d1201;
+  --popover-foreground: #fdf8eb;
+  --primary: #f9a03f;
+  --primary-foreground: #1a0a01;
+  --secondary: #d45113;
+  --secondary-foreground: #ffffff;
+  --muted: #552203;
+  --muted-foreground: #f8dda4;
+  --accent: #ddf9c1;
+  --accent-foreground: #1a0a01;
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: rgb(248 221 164 / 0.25);
+  --input: rgb(248 221 164 / 0.2);
+  --ring: #f9a03f;
+  --chart-1: #f9a03f;
+  --chart-2: #d45113;
+  --chart-3: #ddf9c1;
+  --chart-4: #f8dda4;
+  --chart-5: #813405;
+  --sidebar: #2d1201;
+  --sidebar-foreground: #fdf8eb;
+  --sidebar-primary: #f9a03f;
+  --sidebar-primary-foreground: #1a0a01;
+  --sidebar-accent: #552203;
+  --sidebar-accent-foreground: #fdf8eb;
+  --sidebar-border: rgb(248 221 164 / 0.25);
+  --sidebar-ring: #f9a03f;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+}
+
+/* Chivo Mono font utility (from LoginPageKosta) */
+@layer utilities {
+  .font-chivo-mono {
+    font-family: var(--font-chivo-mono), monospace;
+  }
+}
+
+/* Glassmorphism utilities for CozyStudy */
+@layer utilities {
+  .glass {
+    @apply backdrop-blur-xl bg-white/20 border border-white/20;
+  }
+  .glass-dark {
+    @apply backdrop-blur-xl bg-black/20 border border-white/10;
+  }
+  .glass-strong {
+    @apply backdrop-blur-2xl bg-white/30 border border-white/30;
+  }
+}
+
+/* Smooth transitions for demo polish */
+@layer utilities {
+  .transition-cozy {
+    @apply transition-all duration-200 ease-out;
+  }
+  .animate-in-fade {
+    animation: fadeIn 0.25s ease-out;
+  }
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}

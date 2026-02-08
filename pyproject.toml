@@ -1,0 +1,10 @@
+[project]
+name = "cozystudy"
+version = "0.1.0"
+description = "CozyStudy backend (FastAPI + PostgreSQL + WebSockets + AI + Spotify)"
+requires-python = ">=3.13"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+

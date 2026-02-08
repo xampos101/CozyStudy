@@ -1,0 +1,2 @@
+"""Study room use cases."""
+

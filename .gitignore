@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environments
+.venv/
+venv/
+ENV/
+
+# Local secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Runtime data
+data/
+uploads/
+
+# Cursor / IDE metadata (keep plans out of git)
+.cursor/
+
