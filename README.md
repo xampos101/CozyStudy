@@ -1,5 +1,7 @@
 # CozyStudy
 
+![CozyStudy Logo](assets/CozyStudy_Letters.png)
+
 [![CI](https://github.com/xampos101/CozyStudy/actions/workflows/ci.yml/badge.svg)](https://github.com/xampos101/CozyStudy/actions/workflows/ci.yml)
 
 Collaborative study platform: Pomodoro timers, shared notes, AI assistance, and Spotify integration. Study together in real time.
