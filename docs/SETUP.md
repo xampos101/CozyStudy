@@ -116,6 +116,29 @@ Set `REDIS_URL=redis://localhost:6379/0` in `.env`.
 - Frontend: http://localhost:3000
 - Login with demo mode or register a user
 
+## 6. Docker Deployment
+
+Run backend + PostgreSQL with Docker Compose:
+
+```bash
+# Create .env with DATABASE_URL overridden for Docker (optional - compose sets it)
+# Ensure JWT_PRIVATE_KEY_PEM_PATH=/app/secrets/jwt_private.pem and JWT_PUBLIC_KEY_PEM_PATH=/app/secrets/jwt_public.pem in .env
+# Or set these in .env for Docker:
+# JWT_PRIVATE_KEY_PEM_PATH=secrets/jwt_private.pem
+# JWT_PUBLIC_KEY_PEM_PATH=secrets/jwt_public.pem
+
+# Generate JWT keys in secrets/
+mkdir -p secrets
+openssl genrsa -out secrets/jwt_private.pem 2048
+openssl rsa -in secrets/jwt_private.pem -pubout -out secrets/jwt_public.pem
+
+# Run
+docker compose up -d
+
+# Backend: http://localhost:8000
+# Run frontend separately: cd web && npm run dev
+```
+
 ## Troubleshooting
 
 - **JWT errors:** Verify `secrets/jwt_private.pem` and `secrets/jwt_public.pem` exist and paths in `.env` are correct.

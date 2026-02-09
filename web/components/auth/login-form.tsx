@@ -44,12 +44,12 @@ export function LoginForm() {
           user: { id: res.user.id, email: res.user.email, username: res.user.username },
           at: Date.now(),
         });
-        router.push("/room");
+        router.push("/rooms");
         router.refresh();
         return;
       }
       await login(values);
-      router.push("/");
+      router.push("/rooms");
       router.refresh();
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : "Login failed. Please try again.");

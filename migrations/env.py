@@ -23,6 +23,7 @@ from cozystudy.app.infrastructure.database.models import (  # noqa: F401
     auth,
     forum_post,
     note,
+    room_chat,
     spotify,
     study_room,
     todo,

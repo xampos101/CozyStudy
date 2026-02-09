@@ -1,0 +1,38 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: cozystudy
+      POSTGRES_PASSWORD: cozystudy
+      POSTGRES_DB: cozystudy
+    ports:
+      - "5432:5432"
+    volumes:
+      - cozystudy_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cozystudy"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://cozystudy:cozystudy@db:5432/cozystudy
+      APP_ENV: development
+      JWT_PRIVATE_KEY_PEM_PATH: /app/secrets/jwt_private.pem
+      JWT_PUBLIC_KEY_PEM_PATH: /app/secrets/jwt_public.pem
+    env_file:
+      - .env
+    volumes:
+      # Mount secrets for JWT (create secrets/ with jwt_private.pem, jwt_public.pem)
+      - ./secrets:/app/secrets:ro
+      - ./data/uploads:/app/data/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  cozystudy_pg_data:

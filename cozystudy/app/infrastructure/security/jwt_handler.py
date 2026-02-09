@@ -15,7 +15,7 @@ from functools import lru_cache
 
 import jwt
 
-from cozystudy.app.config import Settings, get_settings
+from cozystudy.app.config import get_settings
 from cozystudy.app.shared.exceptions import AuthError
 
 
@@ -40,13 +40,13 @@ class TokenClaims:
 
 
 @lru_cache(maxsize=1)
-def _private_key(settings: Settings) -> bytes:
-    return settings.read_jwt_private_key_pem()
+def _private_key() -> bytes:
+    return get_settings().read_jwt_private_key_pem()
 
 
 @lru_cache(maxsize=1)
-def _public_key(settings: Settings) -> bytes:
-    return settings.read_jwt_public_key_pem()
+def _public_key() -> bytes:
+    return get_settings().read_jwt_public_key_pem()
 
 
 def create_access_token(user_id: uuid.UUID, *, now: datetime | None = None) -> str:
@@ -73,7 +73,7 @@ def create_access_token(user_id: uuid.UUID, *, now: datetime | None = None) -> s
         "exp": int(exp.timestamp()),
         "typ": "access",
     }
-    return jwt.encode(payload, _private_key(settings), algorithm="RS256")
+    return jwt.encode(payload, _private_key(), algorithm="RS256")
 
 
 def verify_access_token(token: str) -> TokenClaims:
@@ -94,7 +94,7 @@ def verify_access_token(token: str) -> TokenClaims:
     try:
         payload = jwt.decode(
             token,
-            _public_key(settings),
+            _public_key(),
             algorithms=["RS256"],
             audience=settings.jwt_audience,
             issuer=settings.jwt_issuer,

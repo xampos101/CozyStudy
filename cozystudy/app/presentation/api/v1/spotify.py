@@ -7,7 +7,7 @@ from __future__ import annotations
 import secrets
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.config import get_settings
@@ -24,20 +24,17 @@ router = APIRouter(prefix="/spotify", tags=["spotify"])
 
 
 @router.get("/authorize")
-async def spotify_authorize(request: Request, current_user=Depends(get_current_user)) -> RedirectResponse:
+async def spotify_authorize(
+    request: Request,
+    return_to: str | None = Query(default=None),
+    current_user=Depends(get_current_user),
+) -> RedirectResponse:
     """
     Start Spotify OAuth flow.
 
     Stores a short-lived state token in HttpOnly cookie and redirects to Spotify.
-
-    Args:
-        request: Request.
-        current_user: Authenticated user.
-
-    Returns:
-        RedirectResponse: Redirect to Spotify authorization page.
+    Optional return_to URL is stored for redirect after callback.
     """
-
     state = secrets.token_urlsafe(32)
     scope = "user-read-playback-state user-modify-playback-state user-read-currently-playing"
     url = SpotifyOAuthClient().build_authorize_url(state=state, scope=scope)
@@ -53,6 +50,16 @@ async def spotify_authorize(request: Request, current_user=Depends(get_current_u
         max_age=300,
         path="/api/v1/spotify/callback",
     )
+    if return_to:
+        resp.set_cookie(
+            key="spotify_oauth_return_to",
+            value=return_to,
+            httponly=True,
+            secure=settings.cookie_secure,
+            samesite=settings.cookie_samesite,
+            max_age=300,
+            path="/api/v1/spotify/callback",
+        )
     return resp
 
 
@@ -107,5 +114,11 @@ async def spotify_callback(
         scope=token.scope,
     )
     await session.commit()
-    return {"status": "connected"}
+
+    return_to = request.cookies.get("spotify_oauth_return_to")
+    if return_to and return_to.startswith(("http://localhost", "https://", "http://127.0.0.1")):
+        resp = RedirectResponse(url=return_to, status_code=302)
+        resp.delete_cookie("spotify_oauth_return_to", path="/api/v1/spotify/callback")
+        return resp
+    return JSONResponse(content={"status": "connected"})
 

@@ -3,7 +3,7 @@
  * Simulates network delay and returns mock data.
  */
 
-import type { AuthResponse, UserPublic, LoginPayload } from "./api";
+import type { AuthResponse, UserPublic, LoginPayload, RegisterPayload } from "./api";
 import {
   MOCK_USER,
   MOCK_STUDY_ROOMS,
@@ -38,6 +38,16 @@ function toUserPublic(u: MockUser): UserPublic {
 
 /** Demo login – accepts any credentials and returns mock user. */
 export async function demoLogin(_payload: LoginPayload): Promise<AuthResponse> {
+  await delay();
+  return {
+    access_token: "demo-access-token",
+    token_type: "bearer",
+    user: toUserPublic(MOCK_USER),
+  };
+}
+
+/** Demo register – accepts any payload and returns mock user. */
+export async function demoRegister(_payload: RegisterPayload): Promise<AuthResponse> {
   await delay();
   return {
     access_token: "demo-access-token",

@@ -62,21 +62,17 @@ def validate_upload(*, content: bytes, declared_mime: str | None) -> ValidatedUp
     if size <= 0 or size > MAX_FILE_SIZE_BYTES:
         raise ValidationError(code="upload_size_invalid", message="File size is invalid.", http_status=400)
 
-    mime = (declared_mime or "").split(";")[0].strip().lower()
-    if mime and mime not in ALLOWED_MIME_TYPES:
-        raise ValidationError(code="upload_type_not_allowed", message="File type is not allowed.", http_status=400)
+    declared = (declared_mime or "").split(";")[0].strip().lower()
 
     kind = filetype.guess(content)
     if kind is not None:
         detected = kind.mime.lower()
-        # If we can detect the type and it's disallowed, block.
         if detected not in ALLOWED_MIME_TYPES:
             raise ValidationError(code="upload_type_not_allowed", message="File type is not allowed.", http_status=400)
-        # If client declares something else, prefer detected for storage/DB.
-        mime = detected
+        return ValidatedUpload(mime_type=detected, size_bytes=size)
 
-    if not mime:
-        raise ValidationError(code="upload_type_unknown", message="Could not determine file type.", http_status=400)
+    if declared and declared in ALLOWED_MIME_TYPES:
+        return ValidatedUpload(mime_type=declared, size_bytes=size)
 
-    return ValidatedUpload(mime_type=mime, size_bytes=size)
+    raise ValidationError(code="upload_type_unknown", message="Could not determine file type.", http_status=400)
 

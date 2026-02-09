@@ -48,6 +48,7 @@ export interface MockRoomParticipant {
 
 export interface MockStudyRoom {
   id: string;
+  owner_id?: string;
   name: string;
   description: string | null;
   max_participants: number;
@@ -178,6 +179,7 @@ export const MOCK_ROOM_PARTICIPANTS: MockRoomParticipant[] = [
 export const MOCK_STUDY_ROOMS: MockStudyRoom[] = [
   {
     id: "room-1",
+    owner_id: "demo-user-1",
     name: "Study Session #1",
     description: "Evening focus session",
     max_participants: 10,
@@ -190,6 +192,7 @@ export const MOCK_STUDY_ROOMS: MockStudyRoom[] = [
   },
   {
     id: "room-2",
+    owner_id: "demo-user-1",
     name: "Weekend Marathon",
     description: "Long study session with breaks",
     max_participants: 5,

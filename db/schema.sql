@@ -106,6 +106,17 @@ CREATE INDEX IF NOT EXISTS idx_room_members_room ON room_members(room_id);
 CREATE INDEX IF NOT EXISTS idx_room_members_user ON room_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_room_members_online ON room_members(room_id, is_online) WHERE is_online = TRUE;
 
+CREATE TABLE IF NOT EXISTS room_chat_messages (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  room_id UUID NOT NULL REFERENCES study_rooms(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_room_chat_messages_room ON room_chat_messages(room_id);
+CREATE INDEX IF NOT EXISTS idx_room_chat_messages_room_created ON room_chat_messages(room_id, created_at);
+
 CREATE TABLE IF NOT EXISTS notes (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -158,13 +169,15 @@ CREATE INDEX IF NOT EXISTS idx_note_attachments_note ON note_attachments(note_id
 
 CREATE TABLE IF NOT EXISTS forum_posts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  note_id UUID NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+  note_id UUID REFERENCES notes(id) ON DELETE CASCADE,
   author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title VARCHAR(500) NOT NULL,
+  content TEXT,
   excerpt TEXT,
   category VARCHAR(50) DEFAULT 'general',
   view_count INTEGER DEFAULT 0 CHECK (view_count >= 0),
   like_count INTEGER DEFAULT 0 CHECK (like_count >= 0),
+  comment_count INTEGER DEFAULT 0 CHECK (comment_count >= 0),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
 
@@ -214,6 +227,121 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER forum_post_like_count_trigger
   AFTER INSERT OR DELETE ON forum_post_likes
   FOR EACH ROW EXECUTE FUNCTION update_forum_post_like_count();
+
+CREATE TABLE IF NOT EXISTS forum_post_attachments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  post_id UUID NOT NULL REFERENCES forum_posts(id) ON DELETE CASCADE,
+  file_name VARCHAR(255) NOT NULL,
+  file_path TEXT NOT NULL,
+  file_size BIGINT NOT NULL,
+  mime_type VARCHAR(100) NOT NULL,
+  uploaded_at TIMESTAMPTZ DEFAULT NOW(),
+
+  CONSTRAINT forum_att_file_size_limit CHECK (file_size > 0 AND file_size <= 10485760),
+  CONSTRAINT forum_att_allowed_mime_types CHECK (
+    mime_type IN (
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+      'application/pdf',
+      'text/plain', 'text/markdown',
+      'application/json'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_post_attachments_post ON forum_post_attachments(post_id);
+
+CREATE TABLE IF NOT EXISTS forum_post_comments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  post_id UUID NOT NULL REFERENCES forum_posts(id) ON DELETE CASCADE,
+  parent_comment_id UUID REFERENCES forum_post_comments(id) ON DELETE SET NULL,
+  author_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content TEXT NOT NULL,
+  like_count INTEGER DEFAULT 0 CHECK (like_count >= 0),
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_comments_post ON forum_post_comments(post_id);
+CREATE INDEX IF NOT EXISTS idx_forum_comments_parent ON forum_post_comments(parent_comment_id);
+CREATE INDEX IF NOT EXISTS idx_forum_comments_author ON forum_post_comments(author_id);
+CREATE INDEX IF NOT EXISTS idx_forum_comments_created ON forum_post_comments(created_at);
+CREATE INDEX IF NOT EXISTS idx_forum_comments_post_parent_created ON forum_post_comments(post_id, parent_comment_id, created_at);
+
+CREATE TRIGGER update_forum_comments_updated_at
+  BEFORE UPDATE ON forum_post_comments
+  FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+
+CREATE TABLE IF NOT EXISTS forum_post_comment_likes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  comment_id UUID NOT NULL REFERENCES forum_post_comments(id) ON DELETE CASCADE,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+
+  UNIQUE(comment_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_comment_likes_comment ON forum_post_comment_likes(comment_id);
+CREATE INDEX IF NOT EXISTS idx_forum_comment_likes_user ON forum_post_comment_likes(user_id);
+
+CREATE TABLE IF NOT EXISTS forum_post_comment_attachments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  comment_id UUID NOT NULL REFERENCES forum_post_comments(id) ON DELETE CASCADE,
+  file_name VARCHAR(255) NOT NULL,
+  file_path TEXT NOT NULL,
+  file_size BIGINT NOT NULL,
+  mime_type VARCHAR(100) NOT NULL,
+  uploaded_at TIMESTAMPTZ DEFAULT NOW(),
+
+  CONSTRAINT forum_comment_att_file_size_limit CHECK (file_size > 0 AND file_size <= 10485760),
+  CONSTRAINT forum_comment_att_allowed_mime_types CHECK (
+    mime_type IN (
+      'image/jpeg', 'image/png', 'image/gif', 'image/webp',
+      'application/pdf',
+      'text/plain', 'text/markdown',
+      'application/json'
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_forum_comment_attachments_comment ON forum_post_comment_attachments(comment_id);
+
+-- Maintain forum_posts.comment_count
+CREATE OR REPLACE FUNCTION update_forum_post_comment_count()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE forum_posts SET comment_count = comment_count + 1 WHERE id = NEW.post_id;
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    UPDATE forum_posts SET comment_count = GREATEST(comment_count - 1, 0) WHERE id = OLD.post_id;
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER forum_post_comment_count_trigger
+  AFTER INSERT OR DELETE ON forum_post_comments
+  FOR EACH ROW EXECUTE FUNCTION update_forum_post_comment_count();
+
+-- Maintain forum_post_comments.like_count
+CREATE OR REPLACE FUNCTION update_forum_comment_like_count()
+RETURNS TRIGGER AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE forum_post_comments SET like_count = like_count + 1 WHERE id = NEW.comment_id;
+    RETURN NEW;
+  ELSIF TG_OP = 'DELETE' THEN
+    UPDATE forum_post_comments SET like_count = GREATEST(like_count - 1, 0) WHERE id = OLD.comment_id;
+    RETURN OLD;
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER forum_comment_like_count_trigger
+  AFTER INSERT OR DELETE ON forum_post_comment_likes
+  FOR EACH ROW EXECUTE FUNCTION update_forum_comment_like_count();
 
 CREATE TABLE IF NOT EXISTS todo_lists (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

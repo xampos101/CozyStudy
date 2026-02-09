@@ -31,6 +31,8 @@ class RoomManager:
         self._redis: Redis | None = None
         self._listener_tasks: dict[UUID, asyncio.Task[None]] = {}
         self._lock = asyncio.Lock()
+        self._last_pomodoro: dict[UUID, dict[str, Any]] = {}
+        self._pomodoro_paused: dict[UUID, bool] = {}
 
         settings = get_settings()
         if settings.redis_url:
@@ -129,6 +131,49 @@ class RoomManager:
         """
 
         await self._ensure_listener(room_id)
+
+    def set_pomodoro_state(self, room_id: UUID, payload: dict[str, Any], *, paused: bool = False) -> None:
+        """
+        Cache the last pomodoro state for new joiners.
+
+        Args:
+            room_id: Room UUID.
+            payload: Pomodoro payload to broadcast.
+            paused: Whether the timer is currently paused.
+
+        Returns:
+            None
+        """
+
+        self._last_pomodoro[room_id] = payload
+        self._pomodoro_paused[room_id] = paused
+
+    def clear_pomodoro_state(self, room_id: UUID) -> None:
+        """
+        Clear cached pomodoro state for a room.
+
+        Args:
+            room_id: Room UUID.
+
+        Returns:
+            None
+        """
+
+        self._last_pomodoro.pop(room_id, None)
+        self._pomodoro_paused.pop(room_id, None)
+
+    def get_pomodoro_state(self, room_id: UUID) -> tuple[dict[str, Any] | None, bool]:
+        """
+        Get cached pomodoro state for a room.
+
+        Args:
+            room_id: Room UUID.
+
+        Returns:
+            tuple: (payload, paused)
+        """
+
+        return self._last_pomodoro.get(room_id), self._pomodoro_paused.get(room_id, False)
 
 
 room_manager = RoomManager()

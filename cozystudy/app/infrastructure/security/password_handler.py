@@ -3,15 +3,23 @@ Password hashing and verification.
 
 Security notes:
 - Never store raw passwords.
-- Use adaptive hashing (bcrypt).
+- Use bcrypt directly (avoids passlib/bcrypt 4.1+ compatibility issues).
 """
 
 from __future__ import annotations
 
-from passlib.context import CryptContext
+import bcrypt
+
+# Bcrypt limit: 72 bytes. Truncate to avoid ValueError.
+_BCRYPT_MAX_PASSWORD_BYTES = 72
 
 
-_PWD_CONTEXT = CryptContext(schemes=["bcrypt"], deprecated="auto")
+def _to_bytes(password: str) -> bytes:
+    """Encode password to bytes, truncating to bcrypt limit."""
+    data = password.encode("utf-8")
+    if len(data) > _BCRYPT_MAX_PASSWORD_BYTES:
+        return data[:_BCRYPT_MAX_PASSWORD_BYTES]
+    return data
 
 
 def hash_password(password: str) -> str:
@@ -24,8 +32,8 @@ def hash_password(password: str) -> str:
     Returns:
         str: Password hash.
     """
-
-    return _PWD_CONTEXT.hash(password)
+    hashed = bcrypt.hashpw(_to_bytes(password), bcrypt.gensalt(rounds=12))
+    return hashed.decode("ascii")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
@@ -39,6 +47,8 @@ def verify_password(password: str, password_hash: str) -> bool:
     Returns:
         bool: True if match.
     """
-
-    return _PWD_CONTEXT.verify(password, password_hash)
+    try:
+        return bcrypt.checkpw(_to_bytes(password), password_hash.encode("ascii"))
+    except (ValueError, TypeError):
+        return False
 

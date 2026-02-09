@@ -7,10 +7,16 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from cozystudy.app.infrastructure.database.models.study_room import RoomMemberModel, StudyRoomModel
+
+# Eager load members + user for each member (avoids lazy load -> MissingGreenlet in async).
+_ROOM_LOAD_OPTIONS = (
+    selectinload(StudyRoomModel.members).selectinload(RoomMemberModel.user),
+)
 
 
 class RoomRepository:
@@ -35,7 +41,9 @@ class RoomRepository:
             StudyRoomModel | None: Room if found.
         """
 
-        res = await self._session.execute(select(StudyRoomModel).where(StudyRoomModel.id == room_id))
+        res = await self._session.execute(
+            select(StudyRoomModel).options(*_ROOM_LOAD_OPTIONS).where(StudyRoomModel.id == room_id)
+        )
         return res.scalar_one_or_none()
 
     async def get_by_code(self, room_code: str) -> StudyRoomModel | None:
@@ -49,7 +57,9 @@ class RoomRepository:
             StudyRoomModel | None: Room if found.
         """
 
-        res = await self._session.execute(select(StudyRoomModel).where(StudyRoomModel.room_code == room_code))
+        res = await self._session.execute(
+            select(StudyRoomModel).options(*_ROOM_LOAD_OPTIONS).where(StudyRoomModel.room_code == room_code)
+        )
         return res.scalar_one_or_none()
 
     async def create_room(
@@ -125,4 +135,65 @@ class RoomRepository:
             select(RoomMemberModel.id).where(RoomMemberModel.room_id == room_id, RoomMemberModel.user_id == user_id)
         )
         return res.first() is not None
+
+    async def list_by_user(self, user_id: uuid.UUID, limit: int = 50, offset: int = 0) -> list[StudyRoomModel]:
+        """
+        List rooms the user is a member of.
+
+        Args:
+            user_id: User UUID.
+            limit: Max results.
+            offset: Skip count.
+
+        Returns:
+            list[StudyRoomModel]: Rooms.
+        """
+
+        stmt = (
+            select(StudyRoomModel)
+            .options(*_ROOM_LOAD_OPTIONS)
+            .join(RoomMemberModel, RoomMemberModel.room_id == StudyRoomModel.id)
+            .where(RoomMemberModel.user_id == user_id)
+            .order_by(StudyRoomModel.updated_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        res = await self._session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def delete_room(self, room_id: uuid.UUID) -> bool:
+        """
+        Delete a room by id. Cascade deletes members.
+
+        Args:
+            room_id: Room UUID.
+
+        Returns:
+            bool: True if deleted, False if not found.
+        """
+        res = await self._session.execute(delete(StudyRoomModel).where(StudyRoomModel.id == room_id))
+        return res.rowcount > 0
+
+    async def list_public_discover(self, exclude_user_id: uuid.UUID, limit: int = 20) -> list[StudyRoomModel]:
+        """
+        List public rooms the user is NOT a member of (for discovery).
+
+        Args:
+            exclude_user_id: User to exclude (their rooms / rooms they're in).
+            limit: Max results.
+
+        Returns:
+            list[StudyRoomModel]: Public rooms.
+        """
+        subq = select(RoomMemberModel.room_id).where(RoomMemberModel.user_id == exclude_user_id)
+        stmt = (
+            select(StudyRoomModel)
+            .options(*_ROOM_LOAD_OPTIONS)
+            .where(StudyRoomModel.is_public.is_(True))
+            .where(StudyRoomModel.id.not_in(subq))
+            .order_by(StudyRoomModel.updated_at.desc())
+            .limit(limit)
+        )
+        res = await self._session.execute(stmt)
+        return list(res.scalars().all())
 

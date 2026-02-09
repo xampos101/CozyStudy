@@ -1,5 +1,5 @@
-import { SoloStudyRoom } from "@/components/room/solo-study-room";
+import { redirect } from "next/navigation";
 
 export default function RoomPage() {
-  return <SoloStudyRoom roomName="My Study Room" />;
+  redirect("/rooms");
 }

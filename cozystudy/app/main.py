@@ -7,16 +7,22 @@ Run (dev):
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
+from fastapi.staticfiles import StaticFiles
 from starlette.status import HTTP_422_UNPROCESSABLE_ENTITY
 
 from cozystudy.app.config import get_settings
 from cozystudy.app.presentation.api.v1.ai_chat import router as ai_router
 from cozystudy.app.presentation.api.v1.auth import router as auth_router
+from cozystudy.app.presentation.api.v1.forum import router as forum_router
 from cozystudy.app.presentation.api.v1.notes import router as notes_router
+from cozystudy.app.presentation.api.v1.rooms import router as rooms_router
+from cozystudy.app.presentation.api.v1.todos import router as todos_router
 from cozystudy.app.presentation.api.v1.spotify import router as spotify_router
 from cozystudy.app.presentation.api.v1.users import router as users_router
 from cozystudy.app.presentation.api.websocket.rooms import router as ws_rooms_router
@@ -127,11 +133,18 @@ def create_app() -> FastAPI:
 
         return {"status": "ok"}
 
+    upload_dir = Path(settings.upload_root_dir).resolve()
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
+
     app.include_router(auth_router, prefix="/api/v1")
     app.include_router(users_router, prefix="/api/v1")
+    app.include_router(rooms_router, prefix="/api/v1")
     app.include_router(spotify_router, prefix="/api/v1")
     app.include_router(ai_router, prefix="/api/v1")
     app.include_router(notes_router, prefix="/api/v1")
+    app.include_router(forum_router, prefix="/api/v1")
+    app.include_router(todos_router, prefix="/api/v1")
     app.include_router(ws_rooms_router, prefix="/api/v1")
 
     log.info("app_started")

@@ -38,6 +38,10 @@ class NotFoundError(AppError):
     """Resource not found error."""
 
 
+class ForbiddenError(AppError):
+    """Forbidden (e.g., not enough permissions)."""
+
+
 class ConflictError(AppError):
     """Conflict error (e.g., duplicate resource)."""
 

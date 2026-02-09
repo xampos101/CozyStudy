@@ -36,6 +36,11 @@ class StudyRoomModel(Base):
 
     owner = relationship("UserModel", lazy="joined")
     members = relationship("RoomMemberModel", back_populates="room", cascade="all, delete-orphan")
+    chat_messages = relationship(
+        "RoomChatMessageModel",
+        back_populates="room",
+        cascade="all, delete-orphan",
+    )
 
 
 class RoomMemberModel(Base):

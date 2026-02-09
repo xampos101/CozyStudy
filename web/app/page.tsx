@@ -2,6 +2,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { Timer, FileText, Users, Bot, Music, ListTodo } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HeroCTA } from "@/components/home/hero-cta";
 
 export default function Home() {
   return (
@@ -21,18 +22,7 @@ export default function Home() {
           <p className="mt-6 text-lg md:text-xl text-muted-foreground max-w-xl">
             Focus together. Pomodoro timers, shared notes, and a cozy place to get things done.
           </p>
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
-            <Link href="/room">
-              <Button size="lg" className="rounded-2xl bg-primary px-8 hover:bg-rust-brown-600">
-                Try Demo Room
-              </Button>
-            </Link>
-            <Link href="/login">
-              <Button size="lg" variant="outline" className="rounded-2xl border-rust-brown-300 text-foreground">
-                Sign in
-              </Button>
-            </Link>
-          </div>
+          <HeroCTA />
         </section>
 
         {/* Features */}

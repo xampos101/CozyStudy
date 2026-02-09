@@ -7,6 +7,7 @@ Endpoint:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -14,7 +15,9 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from cozystudy.app.infrastructure.database.base import SESSIONMAKER
+from cozystudy.app.infrastructure.database.repositories.room_chat_repository import RoomChatRepository
 from cozystudy.app.infrastructure.database.repositories.room_repository import RoomRepository
+from cozystudy.app.infrastructure.database.repositories.user_repository import UserRepository
 from cozystudy.app.infrastructure.security.jwt_handler import verify_access_token
 from cozystudy.app.infrastructure.websocket.room_manager import room_manager
 from cozystudy.app.shared.logging import get_logger
@@ -33,7 +36,7 @@ class WSMessage(BaseModel):
         payload: Event payload.
     """
 
-    type: Literal["chat_message", "pomodoro_start", "presence_ping"]
+    type: Literal["chat_message", "pomodoro_start", "pomodoro_reset", "pomodoro_pause", "presence_ping"]
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -72,6 +75,12 @@ async def ws_room(websocket: WebSocket, room_id: UUID) -> None:
         await room_manager.on_connect(room_id)
         await room_manager.broadcast(room_id, {"type": "presence", "payload": {"user_id": str(user_id), "status": "joined"}})
 
+        last_pomodoro, paused = room_manager.get_pomodoro_state(room_id)
+        if last_pomodoro:
+            await websocket.send_json({"type": "pomodoro_start", "payload": last_pomodoro})
+            if paused:
+                await websocket.send_json({"type": "pomodoro_pause", "payload": {"user_id": str(user_id)}})
+
         while True:
             data = await websocket.receive_json()
             msg = WSMessage.model_validate(data)
@@ -81,12 +90,62 @@ async def ws_room(websocket: WebSocket, room_id: UUID) -> None:
                 await websocket.close(code=1009)  # message too big
                 return
 
-            await room_manager.broadcast(room_id, {"type": msg.type, "payload": {**msg.payload, "user_id": str(user_id)}})
+            if msg.type == "chat_message":
+                payload = {"user_id": str(user_id)}
+                content = msg.payload.get("content")
+                if isinstance(content, str) and 1 <= len(content) <= 2000:
+                    async with SESSIONMAKER() as session:
+                        chat_repo = RoomChatRepository(session)
+                        user_repo = UserRepository(session)
+                        user = await user_repo.get_by_id(user_id)
+                        username = user.username if user else "unknown"
+                        chat_msg = await chat_repo.create_message(room_id, user_id, content)
+                        await session.commit()
+                        payload["id"] = str(chat_msg.id)
+                        payload["username"] = username
+                        payload["content"] = content
+                        payload["created_at"] = chat_msg.created_at.isoformat()
+                    await room_manager.broadcast(room_id, {"type": msg.type, "payload": payload})
+                else:
+                    _log.warning("ws_chat_invalid", room_id=str(room_id), user_id=str(user_id))
+            elif msg.type == "pomodoro_start":
+                duration = msg.payload.get("duration_minutes")
+                session_type = msg.payload.get("session_type")
+                if (
+                    isinstance(duration, (int, float))
+                    and duration > 0
+                    and isinstance(session_type, str)
+                    and session_type in {"pomodoro", "short_break", "long_break"}
+                ):
+                    started_at = datetime.now(timezone.utc).isoformat()
+                    payload = {
+                        "duration_minutes": float(duration),
+                        "started_at": started_at,
+                        "session_type": session_type,
+                        "user_id": str(user_id),
+                    }
+                    room_manager.set_pomodoro_state(room_id, payload, paused=False)
+                    await room_manager.broadcast(room_id, {"type": msg.type, "payload": payload})
+                else:
+                    _log.warning("ws_pomodoro_invalid", room_id=str(room_id), user_id=str(user_id))
+            elif msg.type == "pomodoro_pause":
+                payload = {"user_id": str(user_id)}
+                last_payload, _paused = room_manager.get_pomodoro_state(room_id)
+                if last_payload:
+                    room_manager.set_pomodoro_state(room_id, last_payload, paused=True)
+                await room_manager.broadcast(room_id, {"type": msg.type, "payload": payload})
+            elif msg.type == "pomodoro_reset":
+                room_manager.clear_pomodoro_state(room_id)
+                await room_manager.broadcast(room_id, {"type": msg.type, "payload": {"user_id": str(user_id)}})
+            else:
+                payload = {**msg.payload, "user_id": str(user_id)}
+                await room_manager.broadcast(room_id, {"type": msg.type, "payload": payload})
     except WebSocketDisconnect:
         await room_manager.connections.disconnect(room_id, websocket)
         _log.info("ws_disconnect", room_id=str(room_id))
     except Exception:
         # Do not leak internal errors over WS.
+        _log.exception("ws_error", room_id=str(room_id))
         try:
             await room_manager.connections.disconnect(room_id, websocket)
         finally:
