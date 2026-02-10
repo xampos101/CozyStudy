@@ -7,7 +7,6 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.application.services.file_validator import MAX_FILE_SIZE_BYTES, validate_upload
@@ -16,7 +15,6 @@ from cozystudy.app.infrastructure.database.base import get_session
 from cozystudy.app.infrastructure.database.repositories.forum_repository import ForumRepository
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
-from cozystudy.app.infrastructure.database.models.forum_post import ForumPostCommentModel
 from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
 from cozystudy.app.presentation.schemas.forum import (
     ForumCommentsListResponse,
@@ -244,6 +242,43 @@ async def get_forum_post(
     )
 
 
+@router.delete("/{post_id}")
+async def delete_forum_post(
+    post_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> dict[str, str]:
+    """
+    Delete a forum post owned by the current user.
+
+    Args:
+        post_id: Post UUID.
+        session: DB session.
+        current_user: Current user.
+
+    Returns:
+        dict[str, str]: Deletion status.
+    """
+    repo = ForumRepository(session)
+    post = await repo.get_by_id(post_id, load_note=False)
+    if post is None:
+        raise NotFoundError(code="post_not_found", message="Forum post not found.", http_status=404)
+    if post.author_id != current_user.id:
+        raise ValidationError(code="not_author", message="Only the author can delete this post.", http_status=403)
+
+    # Keep note/forum linkage consistent when deleting note-based posts.
+    if post.note_id is not None:
+        note_repo = NoteRepository(session)
+        note = await note_repo.get_by_id(post.note_id)
+        if note is not None and note.user_id == current_user.id:
+            note.is_shared_to_forum = False
+            note.forum_post_id = None
+
+    await repo.delete_post(post)
+    await session.commit()
+    return {"status": "deleted"}
+
+
 @router.post("/{post_id}/like", response_model=dict)
 async def toggle_forum_like(
     post_id: UUID,
@@ -436,10 +471,7 @@ async def upload_comment_attachment(
         ForumPostCommentAttachmentPublic: Attachment record.
     """
     repo = ForumRepository(session)
-    res = await session.execute(
-        select(ForumPostCommentModel).where(ForumPostCommentModel.id == comment_id)
-    )
-    comment_obj = res.scalar_one_or_none()
+    comment_obj = await repo.get_comment_by_id(comment_id)
     if comment_obj is None:
         raise NotFoundError(code="comment_not_found", message="Comment not found.", http_status=404)
     if comment_obj.author_id != current_user.id:
@@ -464,3 +496,32 @@ async def upload_comment_attachment(
     )
     await session.commit()
     return ForumPostCommentAttachmentPublic.model_validate(attachment)
+
+
+@router.delete("/comments/{comment_id}")
+async def delete_forum_comment(
+    comment_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> dict[str, str]:
+    """
+    Delete a forum comment owned by the current user.
+
+    Args:
+        comment_id: Comment UUID.
+        session: DB session.
+        current_user: Current user.
+
+    Returns:
+        dict[str, str]: Deletion status.
+    """
+    repo = ForumRepository(session)
+    comment = await repo.get_comment_by_id(comment_id)
+    if comment is None:
+        raise NotFoundError(code="comment_not_found", message="Comment not found.", http_status=404)
+    if comment.author_id != current_user.id:
+        raise ValidationError(code="not_author", message="Only the author can delete this comment.", http_status=403)
+
+    await repo.delete_comment(comment)
+    await session.commit()
+    return {"status": "deleted"}

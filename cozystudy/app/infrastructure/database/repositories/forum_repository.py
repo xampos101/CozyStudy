@@ -144,6 +144,16 @@ class ForumRepository:
         await self._session.flush()
         return post
 
+    async def delete_post(self, post: ForumPostModel) -> None:
+        """
+        Delete a forum post.
+
+        Args:
+            post: Forum post model.
+        """
+        await self._session.delete(post)
+        await self._session.flush()
+
     async def user_liked(self, post_id: uuid.UUID, user_id: uuid.UUID) -> bool:
         """
         Check if user has liked a post.
@@ -276,6 +286,31 @@ class ForumRepository:
         self._session.add(comment)
         await self._session.flush()
         return comment
+
+    async def get_comment_by_id(self, comment_id: uuid.UUID) -> ForumPostCommentModel | None:
+        """
+        Fetch a forum comment by id.
+
+        Args:
+            comment_id: Comment UUID.
+
+        Returns:
+            ForumPostCommentModel | None: Comment if found.
+        """
+        res = await self._session.execute(
+            select(ForumPostCommentModel).where(ForumPostCommentModel.id == comment_id)
+        )
+        return res.scalar_one_or_none()
+
+    async def delete_comment(self, comment: ForumPostCommentModel) -> None:
+        """
+        Delete a forum comment.
+
+        Args:
+            comment: Forum comment model.
+        """
+        await self._session.delete(comment)
+        await self._session.flush()
 
     async def list_comments(
         self,

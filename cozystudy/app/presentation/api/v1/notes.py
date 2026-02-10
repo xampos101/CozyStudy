@@ -4,6 +4,9 @@ Notes API routes (v1): CRUD + secure attachments.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, UploadFile
@@ -11,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.application.services.file_validator import MAX_FILE_SIZE_BYTES, validate_upload
 from cozystudy.app.config import get_settings
-from cozystudy.app.infrastructure.database.base import get_session
+from cozystudy.app.infrastructure.database.base import SESSIONMAKER, get_session
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
 from cozystudy.app.infrastructure.security.sanitizer import sanitize_html
@@ -21,6 +24,7 @@ from cozystudy.app.shared.exceptions import NotFoundError, ValidationError
 
 
 router = APIRouter(prefix="/notes", tags=["notes"])
+_log = logging.getLogger(__name__)
 
 
 async def _read_upload_limited(upload: UploadFile, *, max_bytes: int) -> bytes:
@@ -143,5 +147,73 @@ async def upload_attachment(
         mime_type=validated.mime_type,
     )
     await session.commit()
+    
+    # Background task: If PDF, trigger RAG indexing
+    if validated.mime_type == "application/pdf":
+        asyncio.create_task(_index_pdf_background(attachment.id, stored.absolute_path))
+    
     return NoteAttachmentPublic.model_validate(attachment)
+
+
+async def _index_pdf_background(attachment_id: UUID, pdf_path: str) -> None:
+    """
+    Background task to index a PDF attachment for RAG.
+
+    Uses SESSIONMAKER directly (not the FastAPI DI generator)
+    because this runs outside a request context.
+
+    Args:
+        attachment_id: Attachment UUID.
+        pdf_path: Absolute path to the uploaded PDF file.
+    """
+    _log.info("rag_indexing_started", attachment_id=str(attachment_id))
+
+    try:
+        # Lazy import to avoid loading heavy ML libs at module import time
+        from cozystudy.app.application.services.rag_service import RAGService
+
+        settings = get_settings()
+        rag_service = RAGService(settings)
+
+        # Index the PDF (extract, chunk, embed, store)
+        result = await rag_service.index_pdf_attachment(
+            pdf_path=pdf_path,
+            attachment_id=attachment_id,
+            chunk_size=1000,
+            overlap=100,
+        )
+
+        # Update attachment status in DB using SESSIONMAKER directly
+        async with SESSIONMAKER() as session:
+            repo = NoteRepository(session)
+            await repo.update_attachment_index_status(
+                attachment_id=attachment_id,
+                is_indexed=result["success"],
+                vector_index_path=result["index_path"],
+                text_chunk_count=result["chunk_count"],
+                index_error=result["error"],
+            )
+            await session.commit()
+
+        if result["success"]:
+            _log.info("rag_indexing_completed", attachment_id=str(attachment_id), chunks=result["chunk_count"])
+        else:
+            _log.error("rag_indexing_failed", attachment_id=str(attachment_id), error=result["error"])
+
+    except Exception as e:
+        _log.exception("rag_indexing_exception", attachment_id=str(attachment_id))
+
+        # Try to update DB with error
+        try:
+            async with SESSIONMAKER() as session:
+                repo = NoteRepository(session)
+                await repo.update_attachment_index_status(
+                    attachment_id=attachment_id,
+                    is_indexed=False,
+                    index_error=str(e),
+                )
+                await session.commit()
+        except Exception:
+            _log.exception("rag_db_update_failed", attachment_id=str(attachment_id))
+
 

@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     database_url: str = Field(alias="DATABASE_URL")
     redis_url: str | None = Field(default=None, alias="REDIS_URL")
     upload_root_dir: str = Field(default="./data/uploads", alias="UPLOAD_ROOT_DIR")
+    vector_storage_dir: str = Field(default="./data/vector_storage", alias="VECTOR_STORAGE_DIR")
 
     jwt_issuer: str = Field(default="cozystudy", alias="JWT_ISSUER")
     jwt_audience: str = Field(default="cozystudy-web", alias="JWT_AUDIENCE")
@@ -51,6 +52,8 @@ class Settings(BaseSettings):
     llm_base_url: AnyUrl | None = Field(default=None, alias="LLM_BASE_URL")
     llm_api_key: str | None = Field(default=None, alias="LLM_API_KEY")
     llm_default_model: str = Field(default="gpt-4o-mini", alias="LLM_DEFAULT_MODEL")
+    groq_api_key: str | None = Field(default=None, alias="GROQ_API_KEY")
+    embedding_model_name: str = Field(default="all-MiniLM-L6-v2", alias="EMBEDDING_MODEL_NAME")
 
     def read_jwt_private_key_pem(self) -> bytes:
         """

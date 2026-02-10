@@ -341,14 +341,94 @@ export async function aiChat(payload: {
   prompt: string;
   note_id?: string | null;
   chat_session_id?: string | null;
-}): Promise<{ chat_session_id: string; response: string }> {
-  return request<{ chat_session_id: string; response: string }>(
+  room_id?: string | null;
+  auto_save_note?: boolean;
+  action?: "chat" | "summarize" | "roadmap" | "create_todos";
+}): Promise<{ chat_session_id: string; response: string; note_id?: string | null }> {
+  return request<{ chat_session_id: string; response: string; note_id?: string | null }>(
     "/api/v1/ai/chat",
     {
       method: "POST",
       body: JSON.stringify(payload),
     }
   );
+}
+
+// AI Chat Sessions & Messages
+
+export interface AIChatSession {
+  id: string;
+  user_id: string;
+  note_id: string | null;
+  title: string | null;
+  model_name: string;
+  created_at: string;
+  updated_at: string;
+  last_message_at: string;
+}
+
+export interface AIChatMessage {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  tokens_used: number | null;
+  created_at: string;
+}
+
+export interface AIChatAttachment {
+  id: string;
+  session_id: string;
+  file_name: string;
+  file_path: string;
+  file_size: number;
+  mime_type: string;
+  uploaded_at: string;
+  is_indexed: boolean;
+  text_chunk_count: number | null;
+  index_error: string | null;
+}
+
+export async function listChatSessions(): Promise<{ items: AIChatSession[] }> {
+  return request<{ items: AIChatSession[] }>("/api/v1/ai/sessions");
+}
+
+export async function listChatMessages(
+  sessionId: string
+): Promise<{ items: AIChatMessage[] }> {
+  return request<{ items: AIChatMessage[] }>(
+    `/api/v1/ai/sessions/${sessionId}/messages`
+  );
+}
+
+export async function deleteChatSession(sessionId: string): Promise<void> {
+  await request(`/api/v1/ai/sessions/${sessionId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function uploadChatAttachment(
+  sessionId: string,
+  file: File
+): Promise<AIChatAttachment> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const url = `${API_BASE}/api/v1/ai/sessions/${sessionId}/upload`;
+  const headers: Record<string, string> = {};
+  const csrf = getCsrfToken();
+  if (csrf) headers["X-CSRF-Token"] = csrf;
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: formData,
+    credentials: "include",
+  });
+  const data = (await res.json().catch(() => ({}))) as AIChatAttachment | ApiError;
+  if (!res.ok) {
+    const err = data as ApiError;
+    throw new Error(err?.error?.message ?? `Upload failed: ${res.status}`);
+  }
+  return data as AIChatAttachment;
 }
 
 // Forum
@@ -441,6 +521,12 @@ export async function toggleForumLike(
   });
 }
 
+export async function deleteForumPost(postId: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/v1/forum/${postId}`, {
+    method: "DELETE",
+  });
+}
+
 export async function uploadForumAttachment(
   postId: string,
   file: File
@@ -496,6 +582,14 @@ export async function toggleForumCommentLike(
   return request<{ liked: boolean }>(`/api/v1/forum/comments/${commentId}/like`, {
     method: "POST",
     body: JSON.stringify({}),
+  });
+}
+
+export async function deleteForumComment(
+  commentId: string
+): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/v1/forum/comments/${commentId}`, {
+    method: "DELETE",
   });
 }
 

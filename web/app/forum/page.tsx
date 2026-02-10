@@ -13,6 +13,7 @@ import {
   Paperclip,
   X,
   Image as ImageIcon,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,8 @@ import {
   createForumPost,
   toggleForumLike,
   uploadForumAttachment,
+  deleteForumPost,
+  getMe,
   type ForumPostPublic,
   type NotePublic,
 } from "@/lib/api";
@@ -37,10 +40,10 @@ export default function ForumPage() {
   const shareNoteId = searchParams.get("share");
   const { isDemoMode } = useDemo();
   const [posts, setPosts] = useState<ForumPostPublic[]>([]);
-  const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(!isDemoMode);
   const [error, setError] = useState<string | null>(null);
   const [category, setCategory] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
   // New post modal
   const [showNewPost, setShowNewPost] = useState(false);
@@ -60,7 +63,6 @@ export default function ForumPage() {
     try {
       const res = await listForumPosts(20, 0, category);
       setPosts(res.items);
-      setTotal(res.total);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load forum posts");
     } finally {
@@ -74,6 +76,9 @@ export default function ForumPage() {
       return;
     }
     setLoading(true);
+    getMe()
+      .then((u) => setCurrentUserId(u.id))
+      .catch(() => setCurrentUserId(null));
     fetchPosts();
   }, [isDemoMode, fetchPosts]);
 
@@ -199,6 +204,17 @@ export default function ForumPage() {
       );
     } catch {
       // ignore
+    }
+  };
+
+  const handleDeletePost = async (postId: string) => {
+    if (isDemoMode) return;
+    if (!confirm("Delete this post?")) return;
+    try {
+      await deleteForumPost(postId);
+      setPosts((prev) => prev.filter((p) => p.id !== postId));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete post");
     }
   };
 
@@ -350,24 +366,39 @@ export default function ForumPage() {
                         </span>
                       </div>
                     </div>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="shrink-0 gap-1 text-muted-foreground"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        handleToggleLike(post);
-                      }}
-                    >
-                      <Heart
-                        className={`size-4 ${
-                          post.liked_by_user
-                            ? "fill-destructive text-destructive"
-                            : ""
-                        }`}
-                      />
-                      {post.like_count}
-                    </Button>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="shrink-0 gap-1 text-muted-foreground"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          handleToggleLike(post);
+                        }}
+                      >
+                        <Heart
+                          className={`size-4 ${
+                            post.liked_by_user
+                              ? "fill-destructive text-destructive"
+                              : ""
+                          }`}
+                        />
+                        {post.like_count}
+                      </Button>
+                      {currentUserId === post.author_id && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0 text-muted-foreground hover:text-destructive"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            handleDeletePost(post.id);
+                          }}
+                        >
+                          <Trash2 className="size-4" />
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 </div>
               </Link>

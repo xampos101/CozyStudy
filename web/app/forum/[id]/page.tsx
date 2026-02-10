@@ -14,6 +14,7 @@ import {
   Send,
   Paperclip,
   X,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDemo } from "@/lib/demo-context";
@@ -23,6 +24,9 @@ import {
   createForumComment,
   uploadForumCommentAttachment,
   toggleForumCommentLike,
+  deleteForumPost,
+  deleteForumComment,
+  getMe,
   type ForumPostPublic,
   type ForumPostComment,
   type ForumPostCommentAttachment,
@@ -45,6 +49,7 @@ export default function ForumPostPage() {
   const [replyFiles, setReplyFiles] = useState<File[]>([]);
   const commentFileInputRef = useRef<HTMLInputElement>(null);
   const replyFileInputRef = useRef<HTMLInputElement>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
   const fetchPost = useCallback(async () => {
     if (!postId || isDemoMode) return;
@@ -64,6 +69,9 @@ export default function ForumPostPage() {
       setError("Forum requires signing in.");
       return;
     }
+    getMe()
+      .then((u) => setCurrentUserId(u.id))
+      .catch(() => setCurrentUserId(null));
     fetchPost();
   }, [isDemoMode, fetchPost]);
 
@@ -183,6 +191,35 @@ export default function ForumPostPage() {
       setError(e instanceof Error ? e.message : "Failed to add reply");
     } finally {
       setCommentSubmitting(false);
+    }
+  };
+
+  const handleDeletePost = async () => {
+    if (!post) return;
+    if (!confirm("Delete this post?")) return;
+    try {
+      await deleteForumPost(post.id);
+      window.location.href = "/forum";
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete post");
+    }
+  };
+
+  const handleDeleteComment = async (commentId: string) => {
+    if (!confirm("Delete this comment?")) return;
+    try {
+      await deleteForumComment(commentId);
+      setPost((p) =>
+        p
+          ? {
+              ...p,
+              comments: p.comments.filter((c) => c.id !== commentId),
+              comment_count: Math.max(0, p.comment_count - 1),
+            }
+          : null
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to delete comment");
     }
   };
 
@@ -317,9 +354,21 @@ export default function ForumPostPage() {
 
         {/* Post */}
         <article className="mt-6 rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-sm">
-          <h1 className="text-2xl font-bold text-rust-brown-900">
-            {post.title}
-          </h1>
+          <div className="flex items-start justify-between gap-2">
+            <h1 className="text-2xl font-bold text-rust-brown-900">
+              {post.title}
+            </h1>
+            {currentUserId === post.author_id && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="text-muted-foreground hover:text-destructive"
+                onClick={handleDeletePost}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            )}
+          </div>
           <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
             {post.author && (
               <span className="flex items-center gap-1">
@@ -497,6 +546,8 @@ export default function ForumPostPage() {
                   node={comment}
                   depth={0}
                   onToggleLike={handleToggleCommentLike}
+                  onDeleteComment={handleDeleteComment}
+                  currentUserId={currentUserId}
                   onReply={() => setReplyFor(comment.id)}
                   replyFor={replyFor}
                   replyText={replyText}
@@ -526,6 +577,8 @@ function CommentNodeView({
   node,
   depth,
   onToggleLike,
+  onDeleteComment,
+  currentUserId,
   onReply,
   replyFor,
   replyText,
@@ -543,6 +596,8 @@ function CommentNodeView({
   node: CommentNode;
   depth: number;
   onToggleLike: (comment: ForumPostComment) => void;
+  onDeleteComment: (commentId: string) => void;
+  currentUserId: string | null;
   onReply: () => void;
   replyFor: string | null;
   replyText: string;
@@ -599,6 +654,16 @@ function CommentNodeView({
           >
             Reply
           </Button>
+          {currentUserId === node.author_id && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 text-xs text-muted-foreground hover:text-destructive"
+              onClick={() => onDeleteComment(node.id)}
+            >
+              <Trash2 className="size-3" />
+            </Button>
+          )}
         </div>
         {replyFor === node.id && (
           <form onSubmit={handleAddReply} className="mt-2 space-y-2">
@@ -674,6 +739,8 @@ function CommentNodeView({
               node={child}
               depth={depth + 1}
               onToggleLike={onToggleLike}
+              onDeleteComment={onDeleteComment}
+              currentUserId={currentUserId}
               onReply={() => setReplyFor(child.id)}
               replyFor={replyFor}
               replyText={replyText}

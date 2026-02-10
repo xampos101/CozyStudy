@@ -73,7 +73,7 @@ class OpenAICompatibleClient:
         payload = {"model": model, "messages": [{"role": m.role, "content": m.content} for m in messages]}
 
         headers = {"Authorization": f"Bearer {self._settings.llm_api_key}"}
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             r = await client.post(url, json=payload, headers=headers)
 
         if r.status_code != 200:

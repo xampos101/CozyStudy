@@ -21,6 +21,12 @@ python-multipart>=0.0.9
 filetype>=1.2.0
 bleach>=6.1.0
 
+# RAG/PDF processing
+PyMuPDF>=1.23.0
+sentence-transformers>=2.2.0
+faiss-cpu>=1.7.4
+numpy>=1.24.0
+
 structlog>=24.1
 
 pytest>=8.0

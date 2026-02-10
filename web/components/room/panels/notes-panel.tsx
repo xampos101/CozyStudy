@@ -23,6 +23,7 @@ import {
   type NotePublic,
   type NoteAttachment,
 } from "@/lib/api";
+import { TiptapEditor } from "@/components/editor/tiptap-editor";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -37,7 +38,7 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
   const [loading, setLoading] = useState(!isDemoMode);
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
-  const [newContent, setNewContent] = useState("");
+  const [newContent, setNewContent] = useState("<p></p>");
   const [uploadingFor, setUploadingFor] = useState<string | null>(null);
   const [noteAttachments, setNoteAttachments] = useState<
     Record<string, NoteAttachment[]>
@@ -74,11 +75,11 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
       const note = await createNote({
         title: newTitle.trim(),
         content: newContent.trim(),
-        content_type: "markdown",
+        content_type: "html",
       });
       setNotes((prev) => [note, ...prev]);
       setNewTitle("");
-      setNewContent("");
+      setNewContent("<p></p>");
     } finally {
       setAdding(false);
     }
@@ -121,11 +122,11 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
             onChange={(e) => setNewTitle(e.target.value)}
             className="rounded-xl"
           />
-          <Input
-            placeholder="Content"
-            value={newContent}
-            onChange={(e) => setNewContent(e.target.value)}
-            className="rounded-xl"
+          <TiptapEditor
+            content={newContent}
+            onChange={setNewContent}
+            placeholder="Write your note content..."
+            className="min-h-[150px]"
           />
           <Button
             type="submit"

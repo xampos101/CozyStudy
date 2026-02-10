@@ -196,3 +196,89 @@ class NoteRepository:
         await self._session.flush()
         return post
 
+    async def get_attachment_by_id(self, attachment_id: uuid.UUID) -> NoteAttachmentModel | None:
+        """
+        Fetch a note attachment by its ID.
+
+        Args:
+            attachment_id: Attachment UUID.
+
+        Returns:
+            NoteAttachmentModel | None: Attachment if found.
+        """
+        res = await self._session.execute(
+            select(NoteAttachmentModel).where(NoteAttachmentModel.id == attachment_id)
+        )
+        return res.scalar_one_or_none()
+
+    async def list_attachments_by_note(self, note_id: uuid.UUID) -> list[NoteAttachmentModel]:
+        """
+        List all attachments for a note.
+
+        Args:
+            note_id: Note UUID.
+
+        Returns:
+            list[NoteAttachmentModel]: List of attachments.
+        """
+        res = await self._session.execute(
+            select(NoteAttachmentModel)
+            .where(NoteAttachmentModel.note_id == note_id)
+            .order_by(NoteAttachmentModel.uploaded_at.desc())
+        )
+        return list(res.scalars().all())
+
+    async def list_indexed_pdf_attachments(self, note_id: uuid.UUID) -> list[NoteAttachmentModel]:
+        """
+        List all successfully indexed PDF attachments for a note.
+
+        Args:
+            note_id: Note UUID.
+
+        Returns:
+            list[NoteAttachmentModel]: List of indexed PDF attachments.
+        """
+        res = await self._session.execute(
+            select(NoteAttachmentModel)
+            .where(
+                NoteAttachmentModel.note_id == note_id,
+                NoteAttachmentModel.mime_type == "application/pdf",
+                NoteAttachmentModel.is_indexed == True,  # noqa: E712
+            )
+            .order_by(NoteAttachmentModel.uploaded_at.desc())
+        )
+        return list(res.scalars().all())
+
+    async def update_attachment_index_status(
+        self,
+        attachment_id: uuid.UUID,
+        is_indexed: bool,
+        vector_index_path: str | None = None,
+        text_chunk_count: int | None = None,
+        index_error: str | None = None,
+    ) -> NoteAttachmentModel | None:
+        """
+        Update RAG indexing status for an attachment.
+
+        Args:
+            attachment_id: Attachment UUID.
+            is_indexed: Whether indexing succeeded.
+            vector_index_path: Path to FAISS index file.
+            text_chunk_count: Number of text chunks extracted.
+            index_error: Error message if indexing failed.
+
+        Returns:
+            NoteAttachmentModel | None: Updated attachment if found.
+        """
+        attachment = await self.get_attachment_by_id(attachment_id)
+        if not attachment:
+            return None
+
+        attachment.is_indexed = is_indexed
+        attachment.vector_index_path = vector_index_path
+        attachment.text_chunk_count = text_chunk_count
+        attachment.index_error = index_error
+        await self._session.flush()
+        return attachment
+
+

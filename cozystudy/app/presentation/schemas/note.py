@@ -45,6 +45,11 @@ class NoteAttachmentPublic(BaseModel):
     file_size: int
     mime_type: str
     uploaded_at: datetime
+    
+    # RAG fields for PDF indexing
+    is_indexed: bool = False
+    text_chunk_count: int | None = None
+    index_error: str | None = None
 
 
 class NotePublic(BaseModel):

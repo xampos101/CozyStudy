@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { BookOpen, LayoutGrid, FileText, MessageSquare, User, LogOut, ChevronDown } from "lucide-react";
+import { BookOpen, LayoutGrid, FileText, MessageSquare, User, LogOut, ChevronDown, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,6 +21,7 @@ const navLinks = [
   { href: "/", label: "Home", icon: LayoutGrid },
   { href: "/rooms", label: "Rooms", icon: BookOpen },
   { href: "/forum", label: "Forum", icon: MessageSquare },
+  { href: "/ai-chat", label: "AI Chat", icon: Sparkles },
   { href: "/features", label: "Features", icon: FileText },
 ];
 
@@ -32,9 +33,14 @@ export function Navbar() {
 
   const [realUser, setRealUser] = useState<{ username: string } | null>(null);
   const [authLoading, setAuthLoading] = useState(!isDemo);
+  const [mounted, setMounted] = useState(false);
 
   const demoSession = typeof window !== "undefined" ? getStoredDemoSession() : null;
   const isLoggedIn = isDemo ? !!demoSession : !!realUser;
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   useEffect(() => {
     if (isDemo) {
@@ -107,23 +113,25 @@ export function Navbar() {
         </nav>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setDemoMode(!isDemo)}
-            className="rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors hover:bg-muted"
-            title={isDemo ? "Switch to real API" : "Switch to demo mode"}
-            aria-pressed={isDemo}
-          >
-            {isDemo ? (
-              <span className="rounded-full bg-tea-green px-2.5 py-0.5 text-rust-brown-900">
-                Demo
-              </span>
-            ) : (
-              <span className="rounded-full bg-rust-brown-200 px-2.5 py-0.5 text-rust-brown-800">
-                Live
-              </span>
-            )}
-          </button>
+          {mounted && (
+            <button
+              type="button"
+              onClick={() => setDemoMode(!isDemo)}
+              className="rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors hover:bg-muted"
+              title={isDemo ? "Switch to real API" : "Switch to demo mode"}
+              aria-pressed={isDemo}
+            >
+              {isDemo ? (
+                <span className="rounded-full bg-tea-green px-2.5 py-0.5 text-rust-brown-900">
+                  Demo
+                </span>
+              ) : (
+                <span className="rounded-full bg-rust-brown-200 px-2.5 py-0.5 text-rust-brown-800">
+                  Live
+                </span>
+              )}
+            </button>
+          )}
           {authLoading ? (
             <span className="text-sm text-muted-foreground">…</span>
           ) : isLoggedIn ? (

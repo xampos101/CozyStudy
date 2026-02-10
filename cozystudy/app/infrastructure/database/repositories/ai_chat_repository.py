@@ -7,10 +7,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cozystudy.app.infrastructure.database.models.ai_chat import AIChatMessageModel, AIChatSessionModel
+from cozystudy.app.infrastructure.database.models.ai_chat import AIChatAttachmentModel, AIChatMessageModel, AIChatSessionModel
 
 
 class AIChatRepository:
@@ -83,4 +83,171 @@ class AIChatRepository:
         self._session.add(m)
         await self._session.flush()
         return m
+
+    async def list_sessions_by_user(
+        self,
+        user_id: uuid.UUID,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[AIChatSessionModel]:
+        """
+        List chat sessions for a user, ordered by last_message_at desc.
+
+        Args:
+            user_id: User UUID.
+            limit: Maximum number of sessions to return.
+            offset: Offset for pagination.
+
+        Returns:
+            list[AIChatSessionModel]: List of sessions.
+        """
+        res = await self._session.execute(
+            select(AIChatSessionModel)
+            .where(AIChatSessionModel.user_id == user_id)
+            .order_by(AIChatSessionModel.last_message_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(res.scalars().all())
+
+    async def list_messages_by_session(
+        self,
+        session_id: uuid.UUID,
+        limit: int = 100,
+        offset: int = 0,
+    ) -> list[AIChatMessageModel]:
+        """
+        List messages for a session, ordered by created_at asc.
+
+        Args:
+            session_id: Session UUID.
+            limit: Maximum number of messages to return.
+            offset: Offset for pagination.
+
+        Returns:
+            list[AIChatMessageModel]: List of messages.
+        """
+        res = await self._session.execute(
+            select(AIChatMessageModel)
+            .where(AIChatMessageModel.session_id == session_id)
+            .order_by(AIChatMessageModel.created_at.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(res.scalars().all())
+
+    async def delete_session(self, session_id: uuid.UUID) -> int:
+        """
+        Delete a chat session (cascades to messages and attachments).
+
+        Args:
+            session_id: Session UUID.
+
+        Returns:
+            int: Number of rows deleted (should be 1 if found).
+        """
+        res = await self._session.execute(
+            delete(AIChatSessionModel).where(AIChatSessionModel.id == session_id)
+        )
+        return int(res.rowcount or 0)
+
+    async def add_attachment(
+        self,
+        session_id: uuid.UUID,
+        file_name: str,
+        file_path: str,
+        file_size: int,
+        mime_type: str,
+    ) -> AIChatAttachmentModel:
+        """
+        Add an attachment to a chat session.
+
+        Args:
+            session_id: Session UUID.
+            file_name: Original file name.
+            file_path: Storage path.
+            file_size: Size in bytes.
+            mime_type: MIME type.
+
+        Returns:
+            AIChatAttachmentModel: Created attachment record.
+        """
+        attachment = AIChatAttachmentModel(
+            session_id=session_id,
+            file_name=file_name,
+            file_path=file_path,
+            file_size=file_size,
+            mime_type=mime_type,
+        )
+        self._session.add(attachment)
+        await self._session.flush()
+        return attachment
+
+    async def get_attachment_by_id(self, attachment_id: uuid.UUID) -> AIChatAttachmentModel | None:
+        """
+        Fetch an attachment by ID.
+
+        Args:
+            attachment_id: Attachment UUID.
+
+        Returns:
+            AIChatAttachmentModel | None: Attachment if found.
+        """
+        res = await self._session.execute(
+            select(AIChatAttachmentModel).where(AIChatAttachmentModel.id == attachment_id)
+        )
+        return res.scalar_one_or_none()
+
+    async def list_indexed_attachments(self, session_id: uuid.UUID) -> list[AIChatAttachmentModel]:
+        """
+        List successfully indexed PDF attachments for a session.
+
+        Args:
+            session_id: Session UUID.
+
+        Returns:
+            list[AIChatAttachmentModel]: List of indexed attachments.
+        """
+        res = await self._session.execute(
+            select(AIChatAttachmentModel)
+            .where(
+                AIChatAttachmentModel.session_id == session_id,
+                AIChatAttachmentModel.mime_type == "application/pdf",
+                AIChatAttachmentModel.is_indexed == True,  # noqa: E712
+            )
+            .order_by(AIChatAttachmentModel.uploaded_at.desc())
+        )
+        return list(res.scalars().all())
+
+    async def update_attachment_index_status(
+        self,
+        attachment_id: uuid.UUID,
+        is_indexed: bool,
+        vector_index_path: str | None = None,
+        text_chunk_count: int | None = None,
+        index_error: str | None = None,
+    ) -> AIChatAttachmentModel | None:
+        """
+        Update RAG indexing status for an attachment.
+
+        Args:
+            attachment_id: Attachment UUID.
+            is_indexed: Whether indexing succeeded.
+            vector_index_path: Path to FAISS index file.
+            text_chunk_count: Number of text chunks extracted.
+            index_error: Error message if indexing failed.
+
+        Returns:
+            AIChatAttachmentModel | None: Updated attachment if found.
+        """
+        attachment = await self.get_attachment_by_id(attachment_id)
+        if not attachment:
+            return None
+
+        attachment.is_indexed = is_indexed
+        attachment.vector_index_path = vector_index_path
+        attachment.text_chunk_count = text_chunk_count
+        attachment.index_error = index_error
+        await self._session.flush()
+        return attachment
 

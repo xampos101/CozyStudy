@@ -53,6 +53,12 @@ class NoteAttachmentModel(Base):
     file_size: Mapped[int] = mapped_column(nullable=False)
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     uploaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    
+    # RAG fields for PDF indexing
+    is_indexed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", index=True)
+    vector_index_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text_chunk_count: Mapped[int | None] = mapped_column(nullable=True)
+    index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     note = relationship("NoteModel", back_populates="attachments")
 
