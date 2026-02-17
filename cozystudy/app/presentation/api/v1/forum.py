@@ -15,6 +15,7 @@ from cozystudy.app.infrastructure.database.base import get_session
 from cozystudy.app.infrastructure.database.repositories.forum_repository import ForumRepository
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
+from cozystudy.app.infrastructure.security.input_sanitizer import InputSanitizer
 from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
 from cozystudy.app.presentation.schemas.forum import (
     ForumCommentsListResponse,
@@ -27,9 +28,11 @@ from cozystudy.app.presentation.schemas.forum import (
     ForumPostPublic,
 )
 from cozystudy.app.shared.exceptions import ConflictError, NotFoundError, ValidationError
+from cozystudy.app.shared.logging import get_logger
 
 
 router = APIRouter(prefix="/forum", tags=["forum"])
+_log = get_logger(component="api_forum")
 
 
 # ------------------------------------------------------------------
@@ -180,17 +183,17 @@ async def create_forum_post(
         post = await note_repo.share_to_forum(
             note=note,
             author_id=current_user.id,
-            title=req.title,
-            excerpt=req.excerpt,
+            title=InputSanitizer.sanitize_markdown(req.title),
+            excerpt=InputSanitizer.sanitize_markdown(req.excerpt) if req.excerpt else None,
             category=req.category,
         )
     else:
         # Standalone post
         post = await repo.create_post(
             author_id=current_user.id,
-            title=req.title,
-            content=req.content,
-            excerpt=req.excerpt,
+            title=InputSanitizer.sanitize_markdown(req.title),
+            content=InputSanitizer.sanitize_markdown(req.content or "") if req.content else None,
+            excerpt=InputSanitizer.sanitize_markdown(req.excerpt) if req.excerpt else None,
             category=req.category,
         )
 
@@ -335,25 +338,44 @@ async def upload_forum_attachment(
     if post.author_id != current_user.id:
         raise ValidationError(code="not_author", message="Only the author can upload attachments.", http_status=403)
 
-    content = await _read_upload_limited(file, max_bytes=MAX_FILE_SIZE_BYTES)
-    validated = validate_upload(content=content, declared_mime=file.content_type)
+    try:
+        content = await _read_upload_limited(file, max_bytes=MAX_FILE_SIZE_BYTES)
+        validated = validate_upload(content=content, declared_mime=file.content_type)
 
-    storage = LocalFileStorage(root_dir=get_settings().upload_root_dir)
-    stored = storage.save_bytes(
-        content=content,
-        original_filename=file.filename or "upload",
-        subdir=f"forum/{post_id}",
-    )
+        storage = LocalFileStorage(root_dir=get_settings().upload_root_dir)
+        stored = storage.save_bytes(
+            content=content,
+            original_filename=file.filename or "upload",
+            subdir=f"forum/{post_id}",
+        )
 
-    attachment = await repo.add_attachment(
-        post_id=post_id,
-        file_name=file.filename or "upload",
-        file_path=stored.relative_path,
-        file_size=validated.size_bytes,
-        mime_type=validated.mime_type,
-    )
-    await session.commit()
-    return ForumPostAttachmentPublic.model_validate(attachment)
+        attachment = await repo.add_attachment(
+            post_id=post_id,
+            file_name=file.filename or "upload",
+            file_path=stored.relative_path,
+            file_size=validated.size_bytes,
+            mime_type=validated.mime_type,
+        )
+        await session.commit()
+        return ForumPostAttachmentPublic.model_validate(attachment)
+    except ValidationError:
+        _log.warning(
+            "forum_attachment_validation_failed",
+            post_id=str(post_id),
+            user_id=str(current_user.id),
+            filename=file.filename or "upload",
+            declared_mime=file.content_type or "",
+        )
+        raise
+    except Exception:
+        _log.exception(
+            "forum_attachment_upload_failed",
+            post_id=str(post_id),
+            user_id=str(current_user.id),
+            filename=file.filename or "upload",
+            declared_mime=file.content_type or "",
+        )
+        raise
 
 
 # ------------------------------------------------------------------
@@ -421,11 +443,22 @@ async def create_forum_comment(
     comment = await repo.create_comment(
         post_id=post_id,
         author_id=current_user.id,
-        content=req.content,
+        content=InputSanitizer.sanitize_markdown(req.content),
         parent_comment_id=req.parent_comment_id,
     )
     await session.commit()
-    return _comment_to_public(comment)
+    loaded_comment = await repo.get_comment_by_id(
+        comment.id,
+        load_author=True,
+        load_attachments=True,
+    )
+    if loaded_comment is None:
+        raise NotFoundError(
+            code="comment_not_found",
+            message="Comment not found after creation.",
+            http_status=404,
+        )
+    return _comment_to_public(loaded_comment)
 
 
 @router.post("/comments/{comment_id}/like", response_model=dict)
@@ -477,25 +510,44 @@ async def upload_comment_attachment(
     if comment_obj.author_id != current_user.id:
         raise ValidationError(code="not_author", message="Only the author can upload attachments.", http_status=403)
 
-    content = await _read_upload_limited(file, max_bytes=MAX_FILE_SIZE_BYTES)
-    validated = validate_upload(content=content, declared_mime=file.content_type)
+    try:
+        content = await _read_upload_limited(file, max_bytes=MAX_FILE_SIZE_BYTES)
+        validated = validate_upload(content=content, declared_mime=file.content_type)
 
-    storage = LocalFileStorage(root_dir=get_settings().upload_root_dir)
-    stored = storage.save_bytes(
-        content=content,
-        original_filename=file.filename or "upload",
-        subdir=f"forum/comments/{comment_id}",
-    )
+        storage = LocalFileStorage(root_dir=get_settings().upload_root_dir)
+        stored = storage.save_bytes(
+            content=content,
+            original_filename=file.filename or "upload",
+            subdir=f"forum/comments/{comment_id}",
+        )
 
-    attachment = await repo.add_comment_attachment(
-        comment_id=comment_id,
-        file_name=file.filename or "upload",
-        file_path=stored.relative_path,
-        file_size=validated.size_bytes,
-        mime_type=validated.mime_type,
-    )
-    await session.commit()
-    return ForumPostCommentAttachmentPublic.model_validate(attachment)
+        attachment = await repo.add_comment_attachment(
+            comment_id=comment_id,
+            file_name=file.filename or "upload",
+            file_path=stored.relative_path,
+            file_size=validated.size_bytes,
+            mime_type=validated.mime_type,
+        )
+        await session.commit()
+        return ForumPostCommentAttachmentPublic.model_validate(attachment)
+    except ValidationError:
+        _log.warning(
+            "forum_comment_attachment_validation_failed",
+            comment_id=str(comment_id),
+            user_id=str(current_user.id),
+            filename=file.filename or "upload",
+            declared_mime=file.content_type or "",
+        )
+        raise
+    except Exception:
+        _log.exception(
+            "forum_comment_attachment_upload_failed",
+            comment_id=str(comment_id),
+            user_id=str(current_user.id),
+            filename=file.filename or "upload",
+            declared_mime=file.content_type or "",
+        )
+        raise
 
 
 @router.delete("/comments/{comment_id}")

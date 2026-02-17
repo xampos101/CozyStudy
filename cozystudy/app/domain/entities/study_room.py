@@ -41,6 +41,7 @@ class StudyRoom:
     current_session_type: str = "pomodoro"
     session_start_time: datetime | None = None
     session_duration_minutes: int = 25
+    background_image_url: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

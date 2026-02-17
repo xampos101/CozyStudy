@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useState, useEffect, useCallback, useRef } from "react";
+import { Suspense, useState, useEffect, useCallback, useRef } from "react";
 import {
   MessageSquare,
   Loader2,
@@ -16,9 +16,12 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/toast";
 import { useDemo } from "@/lib/demo-context";
+import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import {
   listForumPosts,
   listNotes,
@@ -32,13 +35,24 @@ import {
 } from "@/lib/api";
 
 const CATEGORIES = ["general", "questions", "tips", "resources", "other"];
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_ATTACHMENT_MIME = new Set([
+  "image/jpeg",
+  "image/png",
+  "application/pdf",
+]);
 
 type PostMode = "standalone" | "note";
 
-export default function ForumPage() {
+function stripHtml(value: string): string {
+  return value.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function ForumPageContent() {
   const searchParams = useSearchParams();
   const shareNoteId = searchParams.get("share");
   const { isDemoMode } = useDemo();
+  const { openAuthModal } = useAuthModal();
   const [posts, setPosts] = useState<ForumPostPublic[]>([]);
   const [loading, setLoading] = useState(!isDemoMode);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +71,10 @@ export default function ForumPage() {
   const [postCategory, setPostCategory] = useState("general");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
+  const [pendingDeletePostId, setPendingDeletePostId] = useState<string | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const { showToast } = useToast();
 
   const fetchPosts = useCallback(async () => {
     try {
@@ -108,8 +125,9 @@ export default function ForumPage() {
       if (note) {
         setSelectedNoteId(note.id);
         setPostTitle(note.title);
+        const plainContent = stripHtml(note.content);
         setPostExcerpt(
-          note.content.slice(0, 200) + (note.content.length > 200 ? "..." : "")
+          plainContent.slice(0, 200) + (plainContent.length > 200 ? "..." : "")
         );
         setPostCategory("general");
       }
@@ -119,16 +137,41 @@ export default function ForumPage() {
   const handleSelectNote = (note: NotePublic) => {
     setSelectedNoteId(note.id);
     setPostTitle(note.title);
+    const plainContent = stripHtml(note.content);
     setPostExcerpt(
-      note.content.slice(0, 200) + (note.content.length > 200 ? "..." : "")
+      plainContent.slice(0, 200) + (plainContent.length > 200 ? "..." : "")
     );
     setPostCategory("general");
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    setSelectedFiles((prev) => [...prev, ...Array.from(files)]);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+
+    const accepted: File[] = [];
+    const rejected: string[] = [];
+
+    for (const file of files) {
+      const mimeAllowed = ALLOWED_ATTACHMENT_MIME.has(file.type);
+      const extensionAllowed = /\.(pdf|png|jpe?g)$/i.test(file.name);
+      const sizeAllowed = file.size > 0 && file.size <= MAX_ATTACHMENT_BYTES;
+      if ((mimeAllowed || extensionAllowed) && sizeAllowed) {
+        accepted.push(file);
+      } else {
+        const reason = !sizeAllowed ? "too large (max 10MB)" : "unsupported type";
+        rejected.push(`${file.name} (${reason})`);
+      }
+    }
+
+    if (accepted.length > 0) {
+      setSelectedFiles((prev) => [...prev, ...accepted]);
+    }
+    if (rejected.length > 0) {
+      const msg = `Some files were rejected: ${rejected.join(", ")}`;
+      setError(msg);
+      showToast(msg, "error");
+    }
+
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
@@ -136,7 +179,7 @@ export default function ForumPage() {
     setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   };
 
-  const resetModal = () => {
+  const resetModal = (clearError = true) => {
     setShowNewPost(false);
     setPostMode("standalone");
     setSelectedNoteId(null);
@@ -145,7 +188,7 @@ export default function ForumPage() {
     setPostExcerpt("");
     setPostCategory("general");
     setSelectedFiles([]);
-    setError(null);
+    if (clearError) setError(null);
   };
 
   const handleCreatePost = async (e: React.FormEvent) => {
@@ -166,22 +209,43 @@ export default function ForumPage() {
       });
 
       // Upload attachments
-      let failedUploads = 0;
+      const failedUploads: string[] = [];
       for (const file of selectedFiles) {
         try {
           await uploadForumAttachment(post.id, file);
-        } catch {
-          failedUploads += 1;
+        } catch (uploadError) {
+          const message =
+            uploadError instanceof Error ? uploadError.message : "upload failed";
+          failedUploads.push(`${file.name}: ${message}`);
         }
       }
-      if (failedUploads > 0) {
-        setError("Some attachments failed to upload.");
+
+      if (failedUploads.length === 0) {
+        resetModal();
+        fetchPosts();
+        const hasAttachments = selectedFiles.length > 0;
+        showToast(
+          hasAttachments
+            ? "Post and attachments uploaded successfully."
+            : "Post created successfully.",
+          "success"
+        );
+        return;
       }
 
-      resetModal();
+      const allFailed = failedUploads.length === selectedFiles.length;
+      const summary = allFailed
+        ? "Post created, but all attachments failed to upload."
+        : `Post created, but ${failedUploads.length}/${selectedFiles.length} attachments failed.`;
+      const details = failedUploads.join(" | ");
+      const fullMessage = `${summary} ${details}`;
+      resetModal(false);
+      setError(fullMessage);
       fetchPosts();
+      showToast(summary, "error");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to create post");
+      showToast(e instanceof Error ? e.message : "Failed to create post", "error");
     } finally {
       setSubmitting(false);
     }
@@ -203,18 +267,24 @@ export default function ForumPage() {
         )
       );
     } catch {
-      // ignore
+      showToast("Failed to update like.", "error");
     }
   };
 
-  const handleDeletePost = async (postId: string) => {
-    if (isDemoMode) return;
-    if (!confirm("Delete this post?")) return;
+  const handleDeletePost = async () => {
+    const postId = pendingDeletePostId;
+    if (!postId || isDemoMode) return;
+    setDeleteSubmitting(true);
     try {
       await deleteForumPost(postId);
       setPosts((prev) => prev.filter((p) => p.id !== postId));
+      showToast("Post deleted successfully.", "success");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to delete post");
+      showToast(e instanceof Error ? e.message : "Failed to delete post", "error");
+    } finally {
+      setDeleteSubmitting(false);
+      setPendingDeletePostId(null);
     }
   };
 
@@ -246,11 +316,13 @@ export default function ForumPage() {
               Forum is available when you sign in. Switch to Live mode to view
               and post.
             </p>
-            <Link href="/login" className="mt-4 inline-block">
-              <Button className="rounded-2xl bg-primary hover:bg-rust-brown-600">
-                Sign in
-              </Button>
-            </Link>
+            <Button
+              type="button"
+              className="mt-4 rounded-2xl bg-primary hover:bg-rust-brown-600"
+              onClick={() => openAuthModal("login")}
+            >
+              Sign in
+            </Button>
           </div>
         </div>
       </div>
@@ -350,7 +422,7 @@ export default function ForumPage() {
                       </div>
                       {post.excerpt && (
                         <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
-                          {post.excerpt}
+                          {stripHtml(post.excerpt)}
                         </p>
                       )}
                       <div className="mt-2 flex items-center gap-4 text-sm text-muted-foreground">
@@ -392,7 +464,7 @@ export default function ForumPage() {
                           className="shrink-0 text-muted-foreground hover:text-destructive"
                           onClick={(e) => {
                             e.preventDefault();
-                            handleDeletePost(post.id);
+                            setPendingDeletePostId(post.id);
                           }}
                         >
                           <Trash2 className="size-4" />
@@ -427,7 +499,7 @@ export default function ForumPage() {
           aria-modal
         >
           <div
-            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-rust-brown-200 bg-card p-4 shadow-xl sm:p-6"
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="text-xl font-semibold text-foreground">
@@ -595,6 +667,7 @@ export default function ForumPage() {
                           type="button"
                           onClick={() => removeFile(i)}
                           className="text-muted-foreground hover:text-destructive"
+                          aria-label={`Remove attachment ${file.name}`}
                         >
                           <X className="size-4" />
                         </button>
@@ -609,7 +682,7 @@ export default function ForumPage() {
                   type="button"
                   variant="outline"
                   className="rounded-xl"
-                  onClick={resetModal}
+                  onClick={() => resetModal()}
                   disabled={submitting}
                 >
                   Cancel
@@ -638,6 +711,37 @@ export default function ForumPage() {
           </div>
         </div>
       )}
+      <ConfirmationDialog
+        open={pendingDeletePostId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeletePostId(null);
+        }}
+        title="Delete post"
+        description="Are you sure you want to delete this post?"
+        confirmLabel="Delete"
+        destructive
+        loading={deleteSubmitting}
+        onConfirm={handleDeletePost}
+      />
     </div>
+  );
+}
+
+export default function ForumPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-gradient-to-br from-soft-peach-50 via-card to-carrot-orange-50">
+          <div className="container mx-auto px-4 py-12">
+            <div className="flex items-center gap-2 text-muted-foreground">
+              <Loader2 className="size-4 animate-spin" />
+              Loading forum...
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <ForumPageContent />
+    </Suspense>
   );
 }

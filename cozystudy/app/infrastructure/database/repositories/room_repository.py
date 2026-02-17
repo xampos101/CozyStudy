@@ -70,6 +70,9 @@ class RoomRepository:
         max_participants: int,
         is_public: bool,
         room_code: str,
+        study_duration_minutes: int = 25,
+        break_duration_minutes: int = 5,
+        background_image_url: str | None = None,
     ) -> StudyRoomModel:
         """
         Create a study room.
@@ -81,6 +84,9 @@ class RoomRepository:
             max_participants: Maximum participants.
             is_public: Public flag.
             room_code: Join code (already validated/generated).
+            study_duration_minutes: Work session duration in minutes.
+            break_duration_minutes: Break session duration in minutes.
+            background_image_url: Optional custom room background image path.
 
         Returns:
             StudyRoomModel: Created room.
@@ -94,6 +100,9 @@ class RoomRepository:
             max_participants=max_participants,
             is_public=is_public,
             room_code=room_code,
+            session_duration_minutes=study_duration_minutes,
+            break_duration_minutes=break_duration_minutes,
+            background_image_url=background_image_url,
             created_at=now,
             updated_at=now,
         )
@@ -196,4 +205,35 @@ class RoomRepository:
         )
         res = await self._session.execute(stmt)
         return list(res.scalars().all())
+
+    async def update_room(
+        self,
+        room: StudyRoomModel,
+        *,
+        study_duration_minutes: int | None = None,
+        break_duration_minutes: int | None = None,
+        background_image_url: str | None = None,
+    ) -> StudyRoomModel:
+        """
+        Update mutable room settings.
+
+        Args:
+            room: Existing room ORM model.
+            study_duration_minutes: Optional updated study duration.
+            break_duration_minutes: Optional updated break duration.
+            background_image_url: Optional updated room background image path.
+
+        Returns:
+            StudyRoomModel: Updated room model.
+        """
+
+        if study_duration_minutes is not None:
+            room.session_duration_minutes = study_duration_minutes
+        if break_duration_minutes is not None:
+            room.break_duration_minutes = break_duration_minutes
+        if background_image_url is not None:
+            room.background_image_url = background_image_url
+        room.updated_at = datetime.utcnow()
+        await self._session.flush()
+        return room
 

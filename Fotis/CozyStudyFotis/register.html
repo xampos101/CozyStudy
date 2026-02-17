@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Create Account | CozyStudy</title>
+
+  <link rel="icon" type="image/x-icon" href="cozyStudy/images/icon.ico" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+
+<body class="splitLayout">
+
+  <!-- LEFT SIDE -->
+  <div class="leftSide">
+    <div class="leftText">
+      Your cozy corner for focus and inspiration. 
+    </div>
+  </div>
+
+  <!-- RIGHT SIDE -->
+  <div class="rightSide">
+    <div class="registerBox">
+
+      <h1>Create an account</h1>
+
+      <input
+        type="text"
+        class="loginCredentials"
+        placeholder="Username"
+      />
+
+      <input
+        type="email"
+        class="loginCredentials"
+        placeholder="Email"
+      />
+
+      <!-- PASSWORD -->
+      <div class="passwordWrapper">
+        <input
+          id="password"
+          type="password"
+          class="loginCredentials"
+          placeholder="Password"
+        />
+        <span class="togglePassword" onclick="togglePassword()">
+  <img src="./images/CozyCloud_Eyes_Open.png" alt="Show password" />
+</span>
+      </div>
+
+      <!-- CONFIRM PASSWORD -->
+      <div class="passwordWrapper">
+        <input
+          id="confirmPassword"
+          type="password"
+          class="loginCredentials"
+          placeholder="Confirm Password"
+        />
+        <span class="togglePassword" onclick="toggleConfirmPassword()">
+  <img src="./images/CozyCloud_Eyes_Open.png" alt="Show password" />
+</span>
+      </div>
+
+      
+      <!-- DATE OF BIRTH -->
+      <div class="dob">
+        <select id="day" class="loginCredentials">
+          <option value="">Day</option>
+        </select>
+
+        <select id="month" class="loginCredentials">
+          <option value="">Month</option>
+        </select>
+
+        <select id="year" class="loginCredentials">
+          <option value="">Year</option>
+        </select>
+     </div>
+
+
+      <button type="submit">Create an Account</button>
+
+      <p class="loginBack">
+        Already have an account?
+        <a href="index.html" class="colourText">Log in</a>
+      </p>
+
+    </div>
+  </div>
+
+  <!-- JAVASCRIPT -->
+  <script>
+   function togglePassword() {
+  const input = document.getElementById("password");
+  const icon = input.nextElementSibling.querySelector("img");
+
+  if (input.type === "password") {
+    input.type = "text";
+    icon.src = "./images/CozyCloud_Eyes_Closed.png";
+  } else {
+    input.type = "password";
+    icon.src = "./images/CozyCloud_Eyes_Open.png";
+  }
+}
+
+function toggleConfirmPassword() {
+  const input = document.getElementById("confirmPassword");
+  const icon = input.nextElementSibling.querySelector("img");
+
+  if (input.type === "password") {
+    input.type = "text";
+    icon.src = "./images/CozyCloud_Eyes_Closed.png";
+  } else {
+    input.type = "password";
+    icon.src = "./images/CozyCloud_Eyes_Open.png";
+  }
+}
+
+  </script>
+
+  <script>
+  const daySelect = document.getElementById("day");
+const monthSelect = document.getElementById("month");
+const yearSelect = document.getElementById("year");
+
+// ---------- DAYS ----------
+function populateDays(maxDays = 31) {
+  daySelect.innerHTML = '<option value="">Day</option>';
+
+  for (let d = 1; d <= maxDays; d++) {
+    const option = document.createElement("option");
+    option.value = d;
+    option.textContent = d;
+    daySelect.appendChild(option);
+  }
+}
+
+// Show 1–31 on load
+populateDays();
+
+// ---------- MONTHS ----------
+const months = [
+  "January", "February", "March", "April",
+  "May", "June", "July", "August",
+  "September", "October", "November", "December"
+];
+
+months.forEach((month, index) => {
+  const option = document.createElement("option");
+  option.value = index + 1;
+  option.textContent = month;
+  monthSelect.appendChild(option);
+});
+
+// ---------- YEARS ----------
+const currentYear = new Date().getFullYear();
+for (let y = currentYear; y >= 1900; y--) {
+  const option = document.createElement("option");
+  option.value = y;
+  option.textContent = y;
+  yearSelect.appendChild(option);
+};
+
+// ---------- SMART DAY HANDLING ----------
+function updateDays() {
+  const month = monthSelect.value;
+  const year = yearSelect.value;
+  const selectedDay = daySelect.value;
+
+  if (!month) {
+    populateDays();
+    return;
+  }
+
+  const daysInMonth = new Date(year || 2024, month, 0).getDate();
+  populateDays(daysInMonth);
+
+  // Restore or adjust day
+  if (selectedDay) {
+    if (selectedDay <= daysInMonth) {
+      daySelect.value = selectedDay;
+    } else {
+      daySelect.value = daysInMonth; // auto-fix (31 → 30/28)
+    }
+  }
+}
+
+// Listen for changes
+monthSelect.addEventListener("change", updateDays);
+yearSelect.addEventListener("change", updateDays);
+
+</script>
+
+
+
+</body>
+</html>
+

@@ -58,6 +58,37 @@ alembic upgrade head
 uvicorn cozystudy.app.main:app --reload
 ```
 
+For `/api/v1/audio/podcast` (edge-tts + MP3 merging), ensure `ffmpeg` is installed and available on PATH.
+If ffmpeg is not available in PATH, set `FFMPEG_PATH` in `.env` to your ffmpeg `bin` folder or `ffmpeg.exe` path.
+
+Room AI Audio overview and Podcast TTS use edge-tts multilingual voices (`en-US-AndrewMultilingualNeural` / `en-US-AvaMultilingualNeural`) on the backend.
+
+No external TTS API key is required for this flow.
+
+### NotebookLM engine (optional, AI proxy mode)
+
+CozyStudy can run AI Chat and Room AI through a LlamaNotebookLM MCP server (backend-proxy mode).
+
+1) Start NotebookLM MCP server first (default: `http://127.0.0.1:8001/mcp`)
+2) Then start CozyStudy backend on `:8000`
+
+Environment variables in CozyStudy `.env`:
+
+- `NOTEBOOKLM_ENABLED=true`
+- `NOTEBOOKLM_MCP_URL=http://127.0.0.1:8001/mcp`
+- `NOTEBOOKLM_REQUEST_TIMEOUT_SECONDS=120`
+
+Frontend optional flag (`web/.env.local`):
+
+- `NEXT_PUBLIC_NOTEBOOKLM_PROXY=true`
+
+When this mode is enabled:
+
+- AI Chat queries are proxied to NotebookLM `query_index_tool`
+- Room AI chat queries are proxied to NotebookLM `query_index_tool`
+- Room/Chat source uploads are also sent to NotebookLM `process_file_tool` in background
+- If NotebookLM MCP is down, AI endpoints return service-unavailable style errors
+
 ### Frontend
 
 ```bash
@@ -75,6 +106,9 @@ npm run dev
 - [Architecture](docs/ARCHITECTURE.md) – Backend/frontend structure, ER diagram, API reference
 - [Flow diagrams](docs/FLOWS.md) – Auth, WebSocket, Spotify OAuth, notes, AI chat
 - [Data flow](docs/DATA_FLOW.md) – Request/response schemas, WebSocket messages, cookies
+- [Encryption guide](docs/encryption.md) – Key setup and encrypted field rollout
+- [GDPR guide](docs/gdpr.md) – Export/delete/consent workflows
+- [Security policy](SECURITY.md) – Reporting and hardening checklist
 - [Contributing](CONTRIBUTING.md) – How to contribute
 
 ## Security

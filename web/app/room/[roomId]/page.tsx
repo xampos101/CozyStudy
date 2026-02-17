@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { SoloStudyRoom } from "@/components/room/solo-study-room";
 import { useIsDemoMode } from "@/lib/demo-context";
@@ -26,17 +26,27 @@ export default function RoomPage() {
   const isDemoMode = useIsDemoMode();
   const [room, setRoom] = useState<RoomPublic | null>(null);
   const [preview, setPreview] = useState<RoomPreviewPublic | null>(null);
-  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [joinCode, setJoinCode] = useState(codeFromUrl);
   const [joinSubmitting, setJoinSubmitting] = useState(false);
+
+  const refetchRoom = useCallback(async () => {
+    if (isDemoMode || !roomId) return;
+    try {
+      const updated = await getRoom(roomId);
+      setRoom(updated);
+    } catch {
+      // keep current UI state if refresh fails
+    }
+  }, [isDemoMode, roomId]);
 
   useEffect(() => {
     if (isDemoMode) return;
     if (!roomId) return;
     getMe()
       .then((u) => setCurrentUserId(u.id))
-      .catch(() => {});
+      .catch(() => setCurrentUserId(null));
   }, [roomId, isDemoMode]);
 
   useEffect(() => {
@@ -60,7 +70,7 @@ export default function RoomPage() {
             setError("Room not found");
           });
       });
-  }, [roomId, isDemoMode, codeFromUrl]);
+  }, [roomId, isDemoMode, codeFromUrl, joinCode]);
 
   useEffect(() => {
     if (codeFromUrl && preview) setJoinCode(codeFromUrl);
@@ -170,7 +180,8 @@ export default function RoomPage() {
       room={room ?? undefined}
       roomName={room?.name ?? "My Study Room"}
       roomId={roomId}
-      currentUserId={currentUserId ?? undefined}
+      currentUserId={currentUserId}
+      onRoomUpdated={refetchRoom}
     />
   );
 }

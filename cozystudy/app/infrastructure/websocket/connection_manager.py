@@ -83,6 +83,40 @@ class ConnectionManager:
                 self._rooms.pop(room_id, None)
         self._log.info("ws_disconnected", room_id=str(room_id))
 
+    async def get_user_id(self, room_id: UUID, websocket: WebSocket) -> UUID | None:
+        """
+        Resolve the user id for a websocket connection in a room.
+
+        Args:
+            room_id: Room UUID.
+            websocket: WebSocket instance.
+
+        Returns:
+            UUID | None: Connected user id if found.
+        """
+
+        async with self._lock:
+            conns = self._rooms.get(room_id, [])
+            for conn in conns:
+                if conn.websocket is websocket:
+                    return conn.user_id
+        return None
+
+    async def has_user(self, room_id: UUID, user_id: UUID) -> bool:
+        """
+        Check whether a user currently has an active websocket in a room.
+
+        Args:
+            room_id: Room UUID.
+            user_id: User UUID.
+
+        Returns:
+            bool: True when user is connected to the room.
+        """
+
+        async with self._lock:
+            return any(conn.user_id == user_id for conn in self._rooms.get(room_id, []))
+
     async def broadcast_json(self, room_id: UUID, message: dict[str, Any]) -> None:
         """
         Broadcast a JSON message to all clients in a room.

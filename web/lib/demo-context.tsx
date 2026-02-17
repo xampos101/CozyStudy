@@ -5,11 +5,9 @@ import {
   useCallback,
   useContext,
   useMemo,
-  useState,
   type ReactNode,
 } from "react";
 import {
-  MOCK_USER,
   MOCK_TASKS,
   MOCK_NOTES,
   MOCK_STUDY_ROOMS,
@@ -19,28 +17,7 @@ import {
   type MockNote,
   type MockStudyRoom,
   type MockChatMessage,
-  type TaskStatus,
 } from "./mock-data";
-
-const DEMO_MODE_KEY = "cozystudy-demo-mode";
-
-function getStoredDemoMode(): boolean {
-  if (typeof window === "undefined") return true;
-  try {
-    const v = localStorage.getItem(DEMO_MODE_KEY);
-    return v !== "false";
-  } catch {
-    return true;
-  }
-}
-
-function setStoredDemoMode(value: boolean): void {
-  try {
-    localStorage.setItem(DEMO_MODE_KEY, String(value));
-  } catch {
-    // ignore
-  }
-}
 
 interface DemoContextValue {
   isDemoMode: boolean;
@@ -59,73 +36,27 @@ interface DemoContextValue {
 
 const DemoContext = createContext<DemoContextValue | null>(null);
 
-export function DemoProvider({ children }: { children: ReactNode }) {
-  const [isDemoMode, setIsDemoModeState] = useState(getStoredDemoMode);
-  const [tasks, setTasksState] = useState<MockTask[]>(MOCK_TASKS);
-  const [notes, setNotesState] = useState<MockNote[]>(MOCK_NOTES);
+export function DemoProvider({ children }: Readonly<{ children: ReactNode }>) {
+  // Live-only mode: retain context shape for compatibility, but disable demo behavior.
+  const setDemoMode: DemoContextValue["setDemoMode"] = useCallback(() => {}, []);
 
-  const setDemoMode = useCallback((value: boolean) => {
-    setIsDemoModeState(value);
-    setStoredDemoMode(value);
-  }, []);
+  const setTasks: DemoContextValue["setTasks"] = useCallback(() => {}, []);
 
-  const setTasks = useCallback((arg: MockTask[] | ((prev: MockTask[]) => MockTask[])) => {
-    setTasksState(arg);
-  }, []);
+  const setNotes: DemoContextValue["setNotes"] = useCallback(() => {}, []);
 
-  const setNotes = useCallback((arg: MockNote[] | ((prev: MockNote[]) => MockNote[])) => {
-    setNotesState(arg);
-  }, []);
+  const toggleTaskStatus: DemoContextValue["toggleTaskStatus"] = useCallback(() => {}, []);
 
-  const toggleTaskStatus = useCallback((taskId: string) => {
-    setTasksState((prev) =>
-      prev.map((t) => {
-        if (t.id !== taskId) return t;
-        const next: TaskStatus =
-          t.status === "COMPLETED" ? "TODO" : t.status === "TODO" ? "IN_PROGRESS" : "COMPLETED";
-        return {
-          ...t,
-          status: next,
-          completed_at: next === "COMPLETED" ? new Date().toISOString() : null,
-        };
-      })
-    );
-  }, []);
+  const addTask: DemoContextValue["addTask"] = useCallback(() => {}, []);
 
-  const addTask = useCallback(
-    (task: Omit<MockTask, "id" | "created_at" | "completed_at">) => {
-      const newTask: MockTask = {
-        ...task,
-        id: `task-${Date.now()}`,
-        created_at: new Date().toISOString(),
-        completed_at: null,
-      };
-      setTasksState((prev) => [...prev, newTask]);
-    },
-    []
-  );
-
-  const addNote = useCallback(
-    (note: Omit<MockNote, "id" | "created_at" | "updated_at">) => {
-      const now = new Date().toISOString();
-      const newNote: MockNote = {
-        ...note,
-        id: `note-${Date.now()}`,
-        created_at: now,
-        updated_at: now,
-      };
-      setNotesState((prev) => [...prev, newNote]);
-    },
-    []
-  );
+  const addNote: DemoContextValue["addNote"] = useCallback(() => {}, []);
 
   const value = useMemo<DemoContextValue>(
     () => ({
-      isDemoMode,
+      isDemoMode: false,
       setDemoMode,
-      user: isDemoMode ? MOCK_USER : null,
-      tasks,
-      notes,
+      user: null,
+      tasks: MOCK_TASKS,
+      notes: MOCK_NOTES,
       rooms: MOCK_STUDY_ROOMS,
       chatMessages: MOCK_CHAT_MESSAGES,
       setTasks,
@@ -135,9 +66,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       addNote,
     }),
     [
-      isDemoMode,
-      tasks,
-      notes,
+      setDemoMode,
       setTasks,
       setNotes,
       toggleTaskStatus,
@@ -159,5 +88,5 @@ export function useDemo() {
 
 export function useIsDemoMode(): boolean {
   const ctx = useContext(DemoContext);
-  return ctx?.isDemoMode ?? true;
+  return ctx?.isDemoMode ?? false;
 }

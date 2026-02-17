@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useIsDemoMode } from "@/lib/demo-context";
 import { getStoredDemoSession } from "@/lib/auth-demo";
 import { getMe } from "@/lib/api";
+import { useAuthModal } from "@/components/auth/auth-modal-provider";
 
 /**
  * Hero CTA buttons: Try Demo Room + Sign in (or Create a room when logged in).
@@ -13,6 +14,7 @@ import { getMe } from "@/lib/api";
  */
 export function HeroCTA() {
   const isDemo = useIsDemoMode();
+  const { openAuthModal } = useAuthModal();
   const [realUser, setRealUser] = useState<{ username: string } | null>(null);
   const [authLoading, setAuthLoading] = useState(!isDemo);
 
@@ -21,9 +23,10 @@ export function HeroCTA() {
 
   useEffect(() => {
     if (isDemo) {
-      setAuthLoading(false);
+      queueMicrotask(() => setAuthLoading(false));
       return;
     }
+    queueMicrotask(() => setAuthLoading(true));
     getMe()
       .then((u) => setRealUser({ username: u.username }))
       .catch(() => setRealUser(null))
@@ -55,11 +58,15 @@ export function HeroCTA() {
         </Link>
       )}
       {!authLoading && !isLoggedIn && (
-        <Link href="/login">
-          <Button size="lg" variant="outline" className="rounded-2xl border-rust-brown-300 text-foreground">
-            Sign in
-          </Button>
-        </Link>
+        <Button
+          type="button"
+          size="lg"
+          variant="outline"
+          className="rounded-2xl border-rust-brown-300 text-foreground"
+          onClick={() => openAuthModal("login")}
+        >
+          Sign in
+        </Button>
       )}
     </div>
   );

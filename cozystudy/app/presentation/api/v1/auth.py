@@ -22,6 +22,7 @@ from cozystudy.app.infrastructure.database.base import get_session
 from cozystudy.app.infrastructure.database.repositories.auth_repository import AuthRepository
 from cozystudy.app.infrastructure.database.repositories.user_repository import UserRepository
 from cozystudy.app.infrastructure.security.jwt_handler import verify_access_token
+from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
 from cozystudy.app.presentation.schemas.auth import AuthResponse, LoginRequest, RegisterRequest
 from cozystudy.app.presentation.schemas.user import UserPublic
 from cozystudy.app.shared.exceptions import AuthError
@@ -182,6 +183,23 @@ async def refresh(request: Request, response: Response, session: AsyncSession = 
         raise AuthError(code="auth_user_missing", message="User does not exist.", http_status=401)
 
     return AuthResponse(access_token=access_token, user=UserPublic.model_validate(user))
+
+
+@router.get("/ws-token")
+async def get_ws_token(request: Request, current_user=Depends(get_current_user)) -> dict[str, str]:
+    """
+    Return the current access token for use in WebSocket URL query (e.g. cross-origin WS where cookies are not sent).
+
+    Requires cookie or Bearer auth. Returns the same token so the client can pass it as ?access_token=... when opening the room WebSocket.
+    """
+    token = request.cookies.get("access_token")
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth.split(" ", 1)[1].strip()
+    if not token:
+        raise AuthError(code="auth_required", message="Authentication required.", http_status=401)
+    return {"access_token": token}
 
 
 @router.post("/logout")

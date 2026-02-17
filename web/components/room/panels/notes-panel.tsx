@@ -6,6 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import { useToast } from "@/components/ui/toast";
 import {
   Loader2,
   Share2,
@@ -14,11 +16,13 @@ import {
   FileText,
   Image as ImageIcon,
   Download,
+  Trash2,
 } from "lucide-react";
 import { useDemo, useIsDemoMode } from "@/lib/demo-context";
 import {
   listNotes,
   createNote,
+  deleteNote,
   uploadNoteAttachment,
   type NotePublic,
   type NoteAttachment,
@@ -31,9 +35,10 @@ interface NotesPanelProps {
   readonly roomId?: string;
 }
 
-export function NotesPanel({ roomId }: NotesPanelProps) {
-  const { notes: demoNotes } = useDemo();
+export function NotesPanel({ roomId: _roomId }: NotesPanelProps) {
+  const { notes: demoNotes, setNotes: setDemoNotes } = useDemo();
   const isDemoMode = useIsDemoMode();
+  const { showToast } = useToast();
   const [notes, setNotes] = useState<NotePublic[]>([]);
   const [loading, setLoading] = useState(!isDemoMode);
   const [adding, setAdding] = useState(false);
@@ -44,6 +49,8 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
     Record<string, NoteAttachment[]>
   >({});
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [deleteNoteId, setDeleteNoteId] = useState<string | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const fetchNotes = useCallback(async () => {
@@ -111,8 +118,30 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
 
   const isImage = (mimeType: string) => mimeType.startsWith("image/");
 
+  async function handleDeleteNote() {
+    if (!deleteNoteId) return;
+    setDeleteSubmitting(true);
+    try {
+      if (isDemoMode) {
+        setDemoNotes((prev) => prev.filter((note) => note.id !== deleteNoteId));
+      } else {
+        await deleteNote(deleteNoteId);
+        setNotes((prev) => prev.filter((note) => note.id !== deleteNoteId));
+      }
+      showToast("Note deleted.", "success");
+      setDeleteNoteId(null);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Failed to delete note.", "error");
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  }
+
   return (
-    <div className="text-rust-brown-950 flex h-full flex-col rounded-3xl p-4">
+    <div
+      className="text-rust-brown-950 flex h-full flex-col rounded-3xl p-4"
+      data-room-id={_roomId ?? undefined}
+    >
       <h2 className="mb-4 text-lg font-semibold">Notes</h2>
       {!isDemoMode && (
         <form onSubmit={handleAdd} className="mb-4 flex flex-col gap-2">
@@ -159,15 +188,31 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
           <div className="space-y-3">
             {displayNotes.map((note) => {
               const atts = noteAttachments[note.id] || [];
+              const isSharedToForum =
+                "is_shared_to_forum" in note ? note.is_shared_to_forum : false;
+              const forumPostId =
+                "forum_post_id" in note ? note.forum_post_id : null;
               return (
                 <Card
                   key={note.id}
                   className="rounded-2xl border-rust-brown-200"
                 >
                   <CardHeader className="py-3 px-4">
-                    <CardTitle className="text-sm font-medium">
-                      {note.title}
-                    </CardTitle>
+                    <div className="flex items-start justify-between gap-2">
+                      <CardTitle className="text-sm font-medium">
+                        {note.title}
+                      </CardTitle>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-7 text-destructive hover:text-destructive"
+                        aria-label={`Delete note ${note.title}`}
+                        onClick={() => setDeleteNoteId(note.id)}
+                      >
+                        <Trash2 className="size-4" />
+                      </Button>
+                    </div>
                   </CardHeader>
                   <CardContent className="py-0 px-4 pb-3">
                     <p className="line-clamp-3 text-sm text-rust-brown-950/80">
@@ -221,8 +266,8 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
                           <Paperclip className="size-3" />
                           Upload
                         </Button>
-                        {note.is_shared_to_forum && note.forum_post_id ? (
-                          <Link href={`/forum/${note.forum_post_id}`}>
+                        {isSharedToForum && forumPostId ? (
+                          <Link href={`/forum/${forumPostId}`}>
                             <Button
                               variant="ghost"
                               size="sm"
@@ -253,6 +298,18 @@ export function NotesPanel({ roomId }: NotesPanelProps) {
           </div>
         </ScrollArea>
       )}
+      <ConfirmationDialog
+        open={deleteNoteId !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteNoteId(null);
+        }}
+        title="Delete note"
+        description="Are you sure you want to delete this note?"
+        confirmLabel="Delete"
+        destructive
+        loading={deleteSubmitting}
+        onConfirm={handleDeleteNote}
+      />
     </div>
   );
 }

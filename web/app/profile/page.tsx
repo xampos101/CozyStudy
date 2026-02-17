@@ -21,20 +21,22 @@ export default function ProfilePage() {
     if (isDemo) {
       const demoSession = getStoredDemoSession();
       if (demoSession?.user) {
-        setUser({
-          id: demoSession.user.id,
-          email: demoSession.user.email,
-          username: demoSession.user.username,
-          full_name: null,
-          avatar_url: null,
-          is_active: true,
-          is_verified: false,
-          created_at: new Date().toISOString(),
-        });
+        queueMicrotask(() =>
+          setUser({
+            id: demoSession.user.id,
+            email: demoSession.user.email,
+            username: demoSession.user.username,
+            full_name: null,
+            avatar_url: null,
+            is_active: true,
+            is_verified: false,
+            created_at: new Date(0).toISOString(),
+          })
+        );
       } else {
         router.replace("/login");
       }
-      setLoading(false);
+      queueMicrotask(() => setLoading(false));
       return;
     }
     getMe()

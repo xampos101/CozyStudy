@@ -4,7 +4,66 @@
  * Sends X-CSRF-Token header for state-changing requests (POST/PUT/PATCH/DELETE).
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(
+  /\/+$/,
+  ""
+);
+const NOTEBOOKLM_PROXY_MODE = (process.env.NEXT_PUBLIC_NOTEBOOKLM_PROXY ?? "false") === "true";
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+let resolvedApiBase: string | null = null;
+
+function getPinnedApiBase(): string {
+  if (globalThis.window === undefined) return API_BASE;
+  const frontendHost = globalThis.window.location.hostname;
+  if (!LOOPBACK_HOSTS.has(frontendHost)) return API_BASE;
+  try {
+    const parsed = new URL(API_BASE);
+    if (!LOOPBACK_HOSTS.has(parsed.hostname)) return API_BASE;
+    parsed.hostname = frontendHost;
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return API_BASE;
+  }
+}
+
+function getLoopbackFallbackBase(base: string): string | null {
+  if (base.includes("localhost:")) {
+    return base.replace("localhost:", "127.0.0.1:");
+  }
+  if (base.includes("127.0.0.1:")) {
+    return base.replace("127.0.0.1:", "localhost:");
+  }
+  return null;
+}
+
+function getCandidateApiBases(): string[] {
+  const primary = resolvedApiBase ?? getPinnedApiBase();
+  const fallback = getLoopbackFallbackBase(primary);
+  if (!fallback) return [primary];
+  return [primary, fallback];
+}
+
+async function fetchWithBaseFallback(
+  path: string,
+  init: RequestInit
+): Promise<Response> {
+  const bases = getCandidateApiBases();
+  for (const base of bases) {
+    try {
+      const response = await fetch(`${base}${path}`, init);
+      resolvedApiBase = base;
+      return response;
+    } catch (error) {
+      if (error instanceof TypeError) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error(
+    "Cannot reach the server. Check backend status and NEXT_PUBLIC_API_URL."
+  );
+}
 
 /** Paths exempt from CSRF (login, register, refresh, OAuth callbacks). */
 const CSRF_EXEMPT_PATHS = [
@@ -14,12 +73,92 @@ const CSRF_EXEMPT_PATHS = [
   "/api/v1/spotify/authorize",
   "/api/v1/spotify/callback",
 ];
+const AUTH_RETRY_EXEMPT_PATHS = [
+  "/api/v1/auth/login",
+  "/api/v1/auth/register",
+  "/api/v1/auth/refresh",
+  "/api/v1/auth/logout",
+];
+let refreshInFlight: Promise<boolean> | null = null;
 
 function getCsrfToken(): string | null {
   if (typeof document === "undefined") return null;
   const re = /csrf_token=([^;]+)/;
   const match = re.exec(document.cookie);
   return match ? decodeURIComponent(match[1].trim()) : null;
+}
+
+function canRetryAuth(path: string): boolean {
+  return !AUTH_RETRY_EXEMPT_PATHS.some((exempt) => path.startsWith(exempt));
+}
+
+function buildJsonHeaders(path: string, options: RequestInit): Record<string, string> {
+  const method = (options.method ?? "GET").toUpperCase();
+  const isStateChanging = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
+  const needsCsrf =
+    isStateChanging &&
+    !CSRF_EXEMPT_PATHS.some((exempt) => path.startsWith(exempt));
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(options.headers instanceof Headers
+      ? Object.fromEntries(options.headers.entries())
+      : (options.headers as Record<string, string>) ?? {}),
+  };
+
+  if (needsCsrf) {
+    const csrf = getCsrfToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
+
+  return headers;
+}
+
+function buildMultipartHeaders(path: string): Record<string, string> {
+  const headers: Record<string, string> = {};
+  const csrfRequired = !CSRF_EXEMPT_PATHS.some((exempt) => path.startsWith(exempt));
+  if (csrfRequired) {
+    const csrf = getCsrfToken();
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+  }
+  return headers;
+}
+
+async function refreshSessionIfNeeded(): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const res = await fetchWithBaseFallback("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+        credentials: "include",
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+async function uploadWithAuthRetry(path: string, formData: FormData): Promise<Response> {
+  const execute = () =>
+    fetchWithBaseFallback(path, {
+      method: "POST",
+      headers: buildMultipartHeaders(path),
+      body: formData,
+      credentials: "include",
+    });
+
+  let res = await execute();
+  if (res.status === 401 && canRetryAuth(path)) {
+    const refreshed = await refreshSessionIfNeeded();
+    if (refreshed) res = await execute();
+  }
+  return res;
 }
 
 export interface UserPublic {
@@ -51,32 +190,24 @@ async function request<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
-  const url = `${API_BASE}${path}`;
-  const method = (options.method ?? "GET").toUpperCase();
-  const isStateChanging = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
-  const needsCsrf =
-    isStateChanging &&
-    !CSRF_EXEMPT_PATHS.some((exempt) => path.startsWith(exempt));
-
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(options.headers instanceof Headers
-      ? Object.fromEntries(options.headers.entries())
-      : (options.headers as Record<string, string>) ?? {}),
+  const execute = async () => {
+    const headers = buildJsonHeaders(path, options);
+    const res = await fetchWithBaseFallback(path, {
+      ...options,
+      headers,
+      credentials: "include",
+    });
+    const data = (await res.json().catch(() => ({}))) as T | ApiError;
+    return { res, data };
   };
 
-  if (needsCsrf) {
-    const csrf = getCsrfToken();
-    if (csrf) headers["X-CSRF-Token"] = csrf;
+  let { res, data } = await execute();
+  if (res.status === 401 && canRetryAuth(path)) {
+    const refreshed = await refreshSessionIfNeeded();
+    if (refreshed) {
+      ({ res, data } = await execute());
+    }
   }
-
-  const res = await fetch(url, {
-    ...options,
-    headers,
-    credentials: "include",
-  });
-
-  const data = (await res.json().catch(() => ({}))) as T | ApiError;
 
   if (!res.ok) {
     const err = data as ApiError;
@@ -84,6 +215,51 @@ async function request<T>(
   }
 
   return data as T;
+}
+
+/**
+ * Authenticated POST that returns response body as Blob (e.g. for audio/file download).
+ */
+async function requestBlob(
+  path: string,
+  options: { method?: string; body?: string; headers?: Record<string, string> } = {}
+): Promise<Blob> {
+  const execute = async (): Promise<Response> => {
+    const headers = buildJsonHeaders(path, {
+      method: options.method ?? "POST",
+      body: options.body,
+      headers: options.headers,
+    });
+    return fetchWithBaseFallback(path, {
+      method: options.method ?? "POST",
+      headers: { ...headers, ...options.headers },
+      body: options.body,
+      credentials: "include",
+    });
+  };
+
+  let res = await execute();
+  if (res.status === 401 && canRetryAuth(path)) {
+    const refreshed = await refreshSessionIfNeeded();
+    if (refreshed) res = await execute();
+  }
+
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as ApiError;
+    throw new Error(data?.error?.message ?? `Request failed: ${res.status}`);
+  }
+  return res.blob();
+}
+
+/**
+ * Generate a two-host podcast MP3 from script text (edge-tts multilingual voices).
+ * Returns the audio blob for playback or download.
+ */
+export async function generatePodcastAudio(script: string): Promise<Blob> {
+  return requestBlob("/api/v1/audio/podcast", {
+    method: "POST",
+    body: JSON.stringify({ script }),
+  });
 }
 
 export interface LoginPayload {
@@ -145,6 +321,9 @@ export interface RoomPublic {
   max_participants: number;
   is_public: boolean;
   room_code: string;
+  study_duration_minutes: number;
+  break_duration_minutes: number;
+  background_image_url?: string | null;
   created_at: string;
   participants: RoomParticipant[];
 }
@@ -154,11 +333,29 @@ export interface RoomCreatePayload {
   description?: string | null;
   max_participants?: number;
   is_public?: boolean;
+  study_duration_minutes?: number;
+  break_duration_minutes?: number;
+}
+
+export interface RoomUpdatePayload {
+  study_duration_minutes?: number;
+  break_duration_minutes?: number;
+  background_image_url?: string | null;
 }
 
 export async function createRoom(payload: RoomCreatePayload): Promise<RoomPublic> {
   return request<RoomPublic>("/api/v1/rooms", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateRoom(
+  roomId: string,
+  payload: RoomUpdatePayload
+): Promise<RoomPublic> {
+  return request<RoomPublic>(`/api/v1/rooms/${roomId}`, {
+    method: "PATCH",
     body: JSON.stringify(payload),
   });
 }
@@ -187,6 +384,9 @@ export interface RoomPreviewPublic {
   room_code: string;
   participant_count: number;
   max_participants: number;
+  study_duration_minutes: number;
+  break_duration_minutes: number;
+  background_image_url?: string | null;
 }
 
 export async function discoverRooms(limit?: number): Promise<RoomPublic[]> {
@@ -204,6 +404,18 @@ export async function joinRoomById(roomId: string): Promise<RoomPublic> {
     method: "POST",
     body: JSON.stringify({}),
   });
+}
+
+export async function uploadRoomBackground(roomId: string, file: File): Promise<RoomPublic> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await uploadWithAuthRetry(`/api/v1/rooms/${roomId}/background`, formData);
+  const data = (await res.json().catch(() => ({}))) as RoomPublic | ApiError;
+  if (!res.ok) {
+    const err = data as ApiError;
+    throw new Error(err?.error?.message ?? `Upload failed: ${res.status}`);
+  }
+  return data as RoomPublic;
 }
 
 export interface RoomChatMessage {
@@ -240,18 +452,9 @@ export async function sendRoomChatMessage(
 }
 
 export async function deleteRoom(roomId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/v1/rooms/${roomId}`, {
+  await request<{ status: string }>(`/api/v1/rooms/${roomId}`, {
     method: "DELETE",
-    headers: {
-      "Content-Type": "application/json",
-      ...(getCsrfToken() ? { "X-CSRF-Token": getCsrfToken()! } : {}),
-    },
-    credentials: "include",
   });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as ApiError;
-    throw new Error(data?.error?.message ?? `Request failed: ${res.status}`);
-  }
 }
 
 export interface NotePublic {
@@ -288,6 +491,12 @@ export async function createNote(payload: NoteCreatePayload): Promise<NotePublic
   });
 }
 
+export async function deleteNote(noteId: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/v1/notes/${noteId}`, {
+    method: "DELETE",
+  });
+}
+
 export interface TodoPublic {
   id: string;
   user_id: string;
@@ -309,6 +518,12 @@ export interface TodoCreatePayload {
   priority?: number;
 }
 
+export interface TodoUpdatePayload {
+  title?: string;
+  description?: string | null;
+  priority?: number;
+}
+
 export async function listTodos(roomId?: string | null): Promise<TodoPublic[]> {
   const url = roomId
     ? `/api/v1/todos?room_id=${encodeURIComponent(roomId)}`
@@ -325,9 +540,16 @@ export async function createTodo(payload: TodoCreatePayload): Promise<TodoPublic
 }
 
 export async function toggleTodo(todoId: string): Promise<TodoPublic> {
-  return request<TodoPublic>(`/api/v1/todos/${todoId}`, {
+  return request<TodoPublic>(`/api/v1/todos/${todoId}/toggle`, {
     method: "PATCH",
     body: JSON.stringify({}),
+  });
+}
+
+export async function updateTodo(todoId: string, payload: TodoUpdatePayload): Promise<TodoPublic> {
+  return request<TodoPublic>(`/api/v1/todos/${todoId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
 }
 
@@ -345,6 +567,15 @@ export async function aiChat(payload: {
   auto_save_note?: boolean;
   action?: "chat" | "summarize" | "roadmap" | "create_todos";
 }): Promise<{ chat_session_id: string; response: string; note_id?: string | null }> {
+  if (NOTEBOOKLM_PROXY_MODE && (payload.action === undefined || payload.action === "chat")) {
+    return request<{ chat_session_id: string; response: string; note_id?: string | null }>(
+      "/api/v1/ai/chat",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+  }
   return request<{ chat_session_id: string; response: string; note_id?: string | null }>(
     "/api/v1/ai/chat",
     {
@@ -352,6 +583,160 @@ export async function aiChat(payload: {
       body: JSON.stringify(payload),
     }
   );
+}
+
+export interface RoomAICitation {
+  source_id: string;
+  title: string;
+  chunk_index: number;
+  page_number: number | null;
+  quote: string;
+}
+
+export interface RoomAIChatResponse {
+  thread_id: string;
+  scope: "shared" | "personal";
+  answer: string;
+  citations: RoomAICitation[];
+}
+
+export interface RoomKnowledgeSource {
+  id: string;
+  room_id: string;
+  owner_id: string;
+  source_type: string;
+  title: string;
+  file_path: string | null;
+  status: string;
+  chunk_count: number;
+  created_at: string;
+}
+
+export interface RoomAIArtifact {
+  id: string;
+  room_id: string;
+  created_by: string;
+  artifact_type: string;
+  title: string;
+  content_markdown: string | null;
+  content_json: RoomArtifactContentJson | null;
+  audio_file_path: string | null;
+  created_at: string;
+}
+
+export interface RoomFlashcardItem {
+  question: string;
+  answer: string;
+}
+
+export interface RoomArtifactContentJson {
+  flashcards?: RoomFlashcardItem[];
+  [key: string]: unknown;
+}
+
+export async function uploadRoomAISource(roomId: string, file: File): Promise<RoomKnowledgeSource> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await uploadWithAuthRetry(`/api/v1/rooms/${roomId}/ai/sources/upload`, formData);
+  const data = (await res.json().catch(() => ({}))) as RoomKnowledgeSource | ApiError;
+  if (!res.ok) {
+    const err = data as ApiError;
+    throw new Error(err?.error?.message ?? `Upload failed: ${res.status}`);
+  }
+  return data as RoomKnowledgeSource;
+}
+
+export async function listRoomAISources(roomId: string): Promise<RoomKnowledgeSource[]> {
+  const res = await request<{ items: RoomKnowledgeSource[] }>(`/api/v1/rooms/${roomId}/ai/sources`);
+  return res.items;
+}
+
+export async function roomAIChat(payload: {
+  room_id: string;
+  question: string;
+  scope: "shared" | "personal";
+  thread_id?: string | null;
+}): Promise<RoomAIChatResponse> {
+  if (NOTEBOOKLM_PROXY_MODE) {
+    return request<RoomAIChatResponse>(`/api/v1/rooms/${payload.room_id}/ai/chat`, {
+      method: "POST",
+      body: JSON.stringify({
+        question: payload.question,
+        scope: payload.scope,
+        thread_id: payload.thread_id ?? null,
+      }),
+    });
+  }
+  return request<RoomAIChatResponse>(`/api/v1/rooms/${payload.room_id}/ai/chat`, {
+    method: "POST",
+    body: JSON.stringify({
+      question: payload.question,
+      scope: payload.scope,
+      thread_id: payload.thread_id ?? null,
+    }),
+  });
+}
+
+export async function listRoomAIThreads(
+  roomId: string,
+  scope: "shared" | "personal"
+): Promise<AIChatSession[]> {
+  const res = await request<{ items: AIChatSession[] }>(
+    `/api/v1/rooms/${roomId}/ai/threads?scope=${encodeURIComponent(scope)}`
+  );
+  return res.items;
+}
+
+export async function generateRoomAIArtifact(payload: {
+  room_id: string;
+  artifact_type: "study-guide" | "flashcards" | "quiz";
+  question: string;
+  scope?: "shared" | "personal";
+  thread_id?: string | null;
+}): Promise<RoomAIArtifact> {
+  return request<RoomAIArtifact>(`/api/v1/rooms/${payload.room_id}/ai/artifacts/${payload.artifact_type}`, {
+    method: "POST",
+    body: JSON.stringify({
+      question: payload.question,
+      scope: payload.scope ?? "personal",
+      thread_id: payload.thread_id ?? null,
+    }),
+  });
+}
+
+export async function generateRoomAudioOverview(payload: {
+  room_id: string;
+  question: string;
+  scope?: "shared" | "personal";
+  thread_id?: string | null;
+}): Promise<RoomAIArtifact> {
+  return request<RoomAIArtifact>(`/api/v1/rooms/${payload.room_id}/ai/audio-overview`, {
+    method: "POST",
+    body: JSON.stringify({
+      question: payload.question,
+      scope: payload.scope ?? "personal",
+      thread_id: payload.thread_id ?? null,
+    }),
+  });
+}
+
+export async function listRoomAIArtifacts(
+  roomId: string,
+  artifactType?: string
+): Promise<RoomAIArtifact[]> {
+  const qs = artifactType ? `?artifact_type=${encodeURIComponent(artifactType)}` : "";
+  const res = await request<{ items: RoomAIArtifact[] }>(`/api/v1/rooms/${roomId}/ai/artifacts${qs}`);
+  return res.items;
+}
+
+export async function getRoomAIArtifact(roomId: string, artifactId: string): Promise<RoomAIArtifact> {
+  return request<RoomAIArtifact>(`/api/v1/rooms/${roomId}/ai/artifacts/${artifactId}`);
+}
+
+export async function deleteRoomAIArtifact(roomId: string, artifactId: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/v1/rooms/${roomId}/ai/artifacts/${artifactId}`, {
+    method: "DELETE",
+  });
 }
 
 // AI Chat Sessions & Messages
@@ -367,11 +752,20 @@ export interface AIChatSession {
   last_message_at: string;
 }
 
+export interface AIChatCitation {
+  source_id?: string;
+  title?: string;
+  chunk_index?: number;
+  page_number?: number | null;
+  quote?: string;
+}
+
 export interface AIChatMessage {
   id: string;
   session_id: string;
   role: "user" | "assistant" | "system";
   content: string;
+  citations_json?: AIChatCitation[] | null;
   tokens_used: number | null;
   created_at: string;
 }
@@ -401,6 +795,14 @@ export async function listChatMessages(
   );
 }
 
+export async function listChatAttachments(
+  sessionId: string
+): Promise<{ items: AIChatAttachment[] }> {
+  return request<{ items: AIChatAttachment[] }>(
+    `/api/v1/ai/sessions/${sessionId}/attachments`
+  );
+}
+
 export async function deleteChatSession(sessionId: string): Promise<void> {
   await request(`/api/v1/ai/sessions/${sessionId}`, {
     method: "DELETE",
@@ -413,16 +815,7 @@ export async function uploadChatAttachment(
 ): Promise<AIChatAttachment> {
   const formData = new FormData();
   formData.append("file", file);
-  const url = `${API_BASE}/api/v1/ai/sessions/${sessionId}/upload`;
-  const headers: Record<string, string> = {};
-  const csrf = getCsrfToken();
-  if (csrf) headers["X-CSRF-Token"] = csrf;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: formData,
-    credentials: "include",
-  });
+  const res = await uploadWithAuthRetry(`/api/v1/ai/sessions/${sessionId}/upload`, formData);
   const data = (await res.json().catch(() => ({}))) as AIChatAttachment | ApiError;
   if (!res.ok) {
     const err = data as ApiError;
@@ -533,16 +926,7 @@ export async function uploadForumAttachment(
 ): Promise<ForumPostAttachment> {
   const formData = new FormData();
   formData.append("file", file);
-  const url = `${API_BASE}/api/v1/forum/${postId}/attachments`;
-  const headers: Record<string, string> = {};
-  const csrf = getCsrfToken();
-  if (csrf) headers["X-CSRF-Token"] = csrf;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: formData,
-    credentials: "include",
-  });
+  const res = await uploadWithAuthRetry(`/api/v1/forum/${postId}/attachments`, formData);
   const data = (await res.json().catch(() => ({}))) as ForumPostAttachment | ApiError;
   if (!res.ok) {
     const err = data as ApiError;
@@ -609,16 +993,7 @@ export async function uploadForumCommentAttachment(
 ): Promise<ForumPostCommentAttachment> {
   const formData = new FormData();
   formData.append("file", file);
-  const url = `${API_BASE}/api/v1/forum/comments/${commentId}/attachments`;
-  const headers: Record<string, string> = {};
-  const csrf = getCsrfToken();
-  if (csrf) headers["X-CSRF-Token"] = csrf;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: formData,
-    credentials: "include",
-  });
+  const res = await uploadWithAuthRetry(`/api/v1/forum/comments/${commentId}/attachments`, formData);
   const data = (await res.json().catch(() => ({}))) as
     | ForumPostCommentAttachment
     | ApiError;
@@ -646,16 +1021,7 @@ export async function uploadNoteAttachment(
 ): Promise<NoteAttachment> {
   const formData = new FormData();
   formData.append("file", file);
-  const url = `${API_BASE}/api/v1/notes/${noteId}/attachments`;
-  const headers: Record<string, string> = {};
-  const csrf = getCsrfToken();
-  if (csrf) headers["X-CSRF-Token"] = csrf;
-  const res = await fetch(url, {
-    method: "POST",
-    headers,
-    body: formData,
-    credentials: "include",
-  });
+  const res = await uploadWithAuthRetry(`/api/v1/notes/${noteId}/attachments`, formData);
   const data = (await res.json().catch(() => ({}))) as NoteAttachment | ApiError;
   if (!res.ok) {
     const err = data as ApiError;

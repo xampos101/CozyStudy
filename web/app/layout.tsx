@@ -2,7 +2,10 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono, Chivo_Mono } from "next/font/google";
 import "./globals.css";
 import { DemoProvider } from "@/lib/demo-context";
-import { Navbar } from "@/components/layout/navbar";
+import { AuthModalProvider } from "@/components/auth/auth-modal-provider";
+import { ToastProvider } from "@/components/ui/toast";
+import { FocusModeProvider } from "@/lib/focus-mode-context";
+import { AppShell } from "@/components/layout/app-shell";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -32,10 +35,18 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className={`${geistSans.variable} ${geistMono.variable} ${chivoMono.variable} antialiased bg-background`}>
+      <body
+        suppressHydrationWarning
+        className={`${geistSans.variable} ${geistMono.variable} ${chivoMono.variable} antialiased bg-background`}
+      >
         <DemoProvider>
-          <Navbar />
-          {children}
+          <FocusModeProvider>
+            <AuthModalProvider>
+              <ToastProvider>
+                <AppShell>{children}</AppShell>
+              </ToastProvider>
+            </AuthModalProvider>
+          </FocusModeProvider>
         </DemoProvider>
       </body>
     </html>

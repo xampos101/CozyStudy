@@ -5,8 +5,11 @@ import { useRouter } from "next/navigation";
 import { useState, useEffect, useCallback } from "react";
 import { Users, Lock, Globe, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { useToast } from "@/components/ui/toast";
 import { useDemo } from "@/lib/demo-context";
 import {
   createRoom,
@@ -34,9 +37,15 @@ export default function RoomsPage() {
   const [createDesc, setCreateDesc] = useState("");
   const [createMax, setCreateMax] = useState(10);
   const [createIsPublic, setCreateIsPublic] = useState(true);
+  const [createStudyDuration, setCreateStudyDuration] = useState(25);
+  const [createBreakDuration, setCreateBreakDuration] = useState(5);
   const [discoverRoomsList, setDiscoverRoomsList] = useState<RoomPublic[]>([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [roomPendingDelete, setRoomPendingDelete] = useState<string | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const { showToast } = useToast();
 
   const fetchRooms = useCallback(async () => {
     try {
@@ -82,6 +91,8 @@ export default function RoomsPage() {
         max_participants: r.max_participants,
         is_public: r.is_public,
         room_code: r.room_code,
+        study_duration_minutes: 25,
+        break_duration_minutes: 5,
         participants: r.participants,
       }))
     : rooms;
@@ -97,15 +108,26 @@ export default function RoomsPage() {
         description: createDesc.trim() || null,
         max_participants: createMax,
         is_public: createIsPublic,
+        study_duration_minutes: createStudyDuration,
+        break_duration_minutes: createBreakDuration,
       });
       setShowCreate(false);
       setCreateName("");
       setCreateDesc("");
       setCreateMax(10);
       setCreateIsPublic(true);
+      setCreateStudyDuration(25);
+      setCreateBreakDuration(5);
+      showToast("Room created successfully.", "success");
       router.push(`/room/${room.id}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to create room");
+      if (e instanceof TypeError && e.message === "Failed to fetch") {
+        setError(
+          "Cannot reach the server. Make sure backend is running and NEXT_PUBLIC_API_URL is correct."
+        );
+      } else {
+        setError(e instanceof Error ? e.message : "Failed to create room");
+      }
     } finally {
       setCreateSubmitting(false);
     }
@@ -121,6 +143,7 @@ export default function RoomsPage() {
       const room = await joinRoom(code);
       setShowJoin(false);
       setJoinCode("");
+      showToast("Joined room successfully.", "success");
       router.push(`/room/${room.id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to join room");
@@ -132,11 +155,16 @@ export default function RoomsPage() {
   async function handleJoinById(roomId: string) {
     if (isDemoMode) return;
     setError(null);
+    setJoiningRoomId(roomId);
     try {
       const room = await joinRoomById(roomId);
+      showToast("Joined room successfully.", "success");
       router.push(`/room/${room.id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to join room");
+      showToast(e instanceof Error ? e.message : "Failed to join room", "error");
+    } finally {
+      setJoiningRoomId(null);
     }
   }
 
@@ -144,14 +172,26 @@ export default function RoomsPage() {
     e.preventDefault();
     e.stopPropagation();
     if (isDemoMode) return;
-    if (!confirm("Are you sure you want to delete this room? This cannot be undone.")) return;
+    setRoomPendingDelete(roomId);
+  }
+
+  async function confirmDeleteRoom() {
+    const roomId = roomPendingDelete;
+    if (!roomId || isDemoMode) return;
     setError(null);
+    setDeleteSubmitting(true);
     try {
       await deleteRoom(roomId);
       setRooms((prev) => prev.filter((r) => r.id !== roomId));
+      setDiscoverRoomsList((prev) => prev.filter((r) => r.id !== roomId));
+      showToast("Room deleted successfully.", "success");
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to delete room");
+      showToast(e instanceof Error ? e.message : "Failed to delete room", "error");
+    } finally {
+      setDeleteSubmitting(false);
+      setRoomPendingDelete(null);
     }
   }
 
@@ -247,9 +287,17 @@ export default function RoomsPage() {
                     <Button
                       size="sm"
                       className="mt-4 w-full rounded-xl bg-primary hover:bg-rust-brown-600"
+                      disabled={joiningRoomId === room.id}
                       onClick={() => handleJoinById(room.id)}
                     >
-                      Join room
+                      {joiningRoomId === room.id ? (
+                        <>
+                          <Loader2 className="size-4 animate-spin" />
+                          Joining...
+                        </>
+                      ) : (
+                        "Join room"
+                      )}
                     </Button>
                   </div>
                 ))}
@@ -280,6 +328,7 @@ export default function RoomsPage() {
                       <Button
                         variant="ghost"
                         size="icon"
+                        aria-label={`Delete room ${room.name}`}
                         className="size-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
                         onClick={(e) => handleDeleteRoom(room.id, e)}
                         title="Delete room"
@@ -349,18 +398,11 @@ export default function RoomsPage() {
         </div>
       </div>
 
-      {showCreate && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => !createSubmitting && setShowCreate(false)}
-          role="dialog"
-          aria-modal
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <Dialog open={showCreate} onOpenChange={(open) => !createSubmitting && setShowCreate(open)}>
+        <DialogContent className="max-h-[90vh] w-full max-w-md overflow-y-auto p-4 sm:p-6">
+          <DialogHeader>
             <h2 className="text-xl font-semibold text-foreground">Create room</h2>
+          </DialogHeader>
             {error && (
               <div className="mt-3 rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 {error}
@@ -400,6 +442,38 @@ export default function RoomsPage() {
                   className="mt-1"
                 />
               </div>
+              <div>
+                <Label htmlFor="create-study-duration">Study duration (minutes)</Label>
+                <Input
+                  id="create-study-duration"
+                  type="number"
+                  min={1}
+                  max={180}
+                  value={createStudyDuration}
+                  onChange={(e) =>
+                    setCreateStudyDuration(
+                      Math.min(180, Math.max(1, parseInt(e.target.value, 10) || 25))
+                    )
+                  }
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <Label htmlFor="create-break-duration">Break duration (minutes)</Label>
+                <Input
+                  id="create-break-duration"
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={createBreakDuration}
+                  onChange={(e) =>
+                    setCreateBreakDuration(
+                      Math.min(60, Math.max(1, parseInt(e.target.value, 10) || 5))
+                    )
+                  }
+                  className="mt-1"
+                />
+              </div>
               <div className="flex items-center gap-2">
                 <input
                   type="checkbox"
@@ -433,24 +507,16 @@ export default function RoomsPage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
 
-      {showJoin && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-          onClick={() => !joinSubmitting && setShowJoin(false)}
-          role="dialog"
-          aria-modal
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <Dialog open={showJoin} onOpenChange={(open) => !joinSubmitting && setShowJoin(open)}>
+        <DialogContent className="max-h-[90vh] w-full max-w-md overflow-y-auto p-4 sm:p-6">
+          <DialogHeader>
             <h2 className="text-xl font-semibold text-foreground">
               Join with code
             </h2>
+          </DialogHeader>
             {error && (
               <div className="mt-3 rounded-xl bg-destructive/10 px-3 py-2 text-sm text-destructive">
                 {error}
@@ -491,9 +557,20 @@ export default function RoomsPage() {
                 </Button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
+      <ConfirmationDialog
+        open={roomPendingDelete !== null}
+        onOpenChange={(open) => {
+          if (!open) setRoomPendingDelete(null);
+        }}
+        title="Delete room"
+        description="Are you sure you want to delete this room? This action cannot be undone."
+        confirmLabel="Delete"
+        destructive
+        loading={deleteSubmitting}
+        onConfirm={confirmDeleteRoom}
+      />
     </div>
   );
 }

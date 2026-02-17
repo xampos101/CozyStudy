@@ -76,6 +76,8 @@ CREATE TABLE IF NOT EXISTS study_rooms (
   current_session_type VARCHAR(20) DEFAULT 'pomodoro',
   session_start_time TIMESTAMPTZ,
   session_duration_minutes INTEGER DEFAULT 25 CHECK (session_duration_minutes > 0 AND session_duration_minutes <= 180),
+  break_duration_minutes INTEGER DEFAULT 5 CHECK (break_duration_minutes > 0 AND break_duration_minutes <= 60),
+  background_image_url VARCHAR(500),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
 

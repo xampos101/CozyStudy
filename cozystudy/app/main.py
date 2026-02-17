@@ -14,22 +14,29 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 from starlette.status import HTTP_422_UNPROCESSABLE_ENTITY
 
 from cozystudy.app.config import get_settings
+from cozystudy.app.presentation.api.v1.audio import router as audio_router
 from cozystudy.app.presentation.api.v1.ai_chat import router as ai_router
 from cozystudy.app.presentation.api.v1.auth import router as auth_router
 from cozystudy.app.presentation.api.v1.forum import router as forum_router
 from cozystudy.app.presentation.api.v1.notes import router as notes_router
+from cozystudy.app.presentation.api.v1.notebooklm import router as notebooklm_router
 from cozystudy.app.presentation.api.v1.rooms import router as rooms_router
 from cozystudy.app.presentation.api.v1.todos import router as todos_router
 from cozystudy.app.presentation.api.v1.spotify import router as spotify_router
 from cozystudy.app.presentation.api.v1.users import router as users_router
 from cozystudy.app.presentation.api.websocket.rooms import router as ws_rooms_router
 from cozystudy.app.presentation.middleware.csrf_middleware import CSRFMiddleware
+from cozystudy.app.presentation.middleware.rate_limit_middleware import RateLimitMiddleware
 from cozystudy.app.presentation.middleware.security_headers import SecurityHeadersMiddleware
+from cozystudy.app.infrastructure.security.rate_limiter import RateLimiter
 from cozystudy.app.shared.exceptions import AppError
 from cozystudy.app.shared.logging import configure_logging, get_logger
+
+API_V1_PREFIX = "/api/v1"
 
 
 def create_app() -> FastAPI:
@@ -48,14 +55,24 @@ def create_app() -> FastAPI:
 
     # Basic security headers
     app.add_middleware(SecurityHeadersMiddleware)
+    if settings.enable_https_redirect and settings.app_env == "prod":
+        app.add_middleware(HTTPSRedirectMiddleware)
 
-    # CORS: lock down in production (set explicit origins in a future config)
+    limiter = RateLimiter()
+    app.state.rate_limiter = limiter
+    app.add_middleware(RateLimitMiddleware, limiter=limiter)
+
+    # CORS: configurable in all environments.
+    origins = [x.strip() for x in settings.frontend_origins.split(",") if x.strip()]
+    if not origins:
+        origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_origins=origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["*"],
+        allow_headers=["Content-Type", "Authorization", "X-CSRF-Token"],
+        max_age=3600,
     )
 
     # CSRF protection for cookie-authenticated state-changing requests
@@ -133,19 +150,25 @@ def create_app() -> FastAPI:
 
         return {"status": "ok"}
 
+    @app.on_event("startup")
+    async def _startup_rate_limiter() -> None:
+        await app.state.rate_limiter.initialize()
+
     upload_dir = Path(settings.upload_root_dir).resolve()
     upload_dir.mkdir(parents=True, exist_ok=True)
     app.mount("/uploads", StaticFiles(directory=str(upload_dir)), name="uploads")
 
-    app.include_router(auth_router, prefix="/api/v1")
-    app.include_router(users_router, prefix="/api/v1")
-    app.include_router(rooms_router, prefix="/api/v1")
-    app.include_router(spotify_router, prefix="/api/v1")
-    app.include_router(ai_router, prefix="/api/v1")
-    app.include_router(notes_router, prefix="/api/v1")
-    app.include_router(forum_router, prefix="/api/v1")
-    app.include_router(todos_router, prefix="/api/v1")
-    app.include_router(ws_rooms_router, prefix="/api/v1")
+    app.include_router(auth_router, prefix=API_V1_PREFIX)
+    app.include_router(users_router, prefix=API_V1_PREFIX)
+    app.include_router(audio_router, prefix=API_V1_PREFIX)
+    app.include_router(rooms_router, prefix=API_V1_PREFIX)
+    app.include_router(spotify_router, prefix=API_V1_PREFIX)
+    app.include_router(ai_router, prefix=API_V1_PREFIX)
+    app.include_router(notebooklm_router, prefix=API_V1_PREFIX)
+    app.include_router(notes_router, prefix=API_V1_PREFIX)
+    app.include_router(forum_router, prefix=API_V1_PREFIX)
+    app.include_router(todos_router, prefix=API_V1_PREFIX)
+    app.include_router(ws_rooms_router, prefix=API_V1_PREFIX)
 
     log.info("app_started")
     return app

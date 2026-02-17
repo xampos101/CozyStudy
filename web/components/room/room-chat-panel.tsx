@@ -131,6 +131,7 @@ export function RoomChatPanel({
         <Button
           type="submit"
           size="icon"
+          aria-label="Send message"
           disabled={sending || !input.trim()}
           className="shrink-0 rounded-xl"
         >

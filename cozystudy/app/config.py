@@ -48,12 +48,27 @@ class Settings(BaseSettings):
     spotify_redirect_uri: AnyUrl | None = Field(default=None, alias="SPOTIFY_REDIRECT_URI")
 
     token_encryption_key_base64: str | None = Field(default=None, alias="TOKEN_ENCRYPTION_KEY_BASE64")
+    data_encryption_key_base64: str | None = Field(default=None, alias="DATA_ENCRYPTION_KEY_BASE64")
+    frontend_origins: str = Field(default="http://localhost:3000,http://127.0.0.1:3000", alias="FRONTEND_ORIGINS")
+    enable_https_redirect: bool = Field(default=False, alias="ENABLE_HTTPS_REDIRECT")
+    hsts_max_age: int = Field(default=31536000, alias="HSTS_MAX_AGE")
+    enable_redis_rate_limiting: bool = Field(default=True, alias="ENABLE_REDIS_RATE_LIMITING")
+    data_retention_days: int = Field(default=730, alias="DATA_RETENTION_DAYS")
+    audit_log_retention_days: int = Field(default=365, alias="AUDIT_LOG_RETENTION_DAYS")
 
     llm_base_url: AnyUrl | None = Field(default=None, alias="LLM_BASE_URL")
     llm_api_key: str | None = Field(default=None, alias="LLM_API_KEY")
     llm_default_model: str = Field(default="gpt-4o-mini", alias="LLM_DEFAULT_MODEL")
     groq_api_key: str | None = Field(default=None, alias="GROQ_API_KEY")
     embedding_model_name: str = Field(default="all-MiniLM-L6-v2", alias="EMBEDDING_MODEL_NAME")
+    tts_provider: Literal["none", "elevenlabs"] = Field(default="none", alias="TTS_PROVIDER")
+    elevenlabs_api_key: str | None = Field(default=None, alias="ELEVENLABS_API_KEY")
+    elevenlabs_voice_id: str = Field(default="21m00Tcm4TlvDq8ikWAM", alias="ELEVENLABS_VOICE_ID")
+    elevenlabs_model_id: str = Field(default="eleven_multilingual_v2", alias="ELEVENLABS_MODEL_ID")
+    ffmpeg_path: str | None = Field(default=None, alias="FFMPEG_PATH")
+    notebooklm_enabled: bool = Field(default=False, alias="NOTEBOOKLM_ENABLED")
+    notebooklm_mcp_url: AnyUrl | None = Field(default=None, alias="NOTEBOOKLM_MCP_URL")
+    notebooklm_request_timeout_seconds: int = Field(default=120, alias="NOTEBOOKLM_REQUEST_TIMEOUT_SECONDS")
 
     def read_jwt_private_key_pem(self) -> bytes:
         """

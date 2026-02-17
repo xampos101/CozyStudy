@@ -1,17 +1,39 @@
 /**
  * WebSocket client for CozyStudy room real-time features.
  * Connects to /api/v1/ws/rooms/{roomId} with cookies for auth.
+ * When frontend and backend are on different origins (e.g. :3000 vs :8000), cookies are not sent on the WS handshake; we fetch a token and pass it in the URL.
  * Handles pomodoro sync and presence.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").replace(/\/+$/, "");
 const WS_BASE = API_BASE.replace(/^http/, "ws");
 
-export type WSMessageType = "chat_message" | "pomodoro_start" | "pomodoro_reset" | "pomodoro_pause" | "presence_ping" | "presence";
+export type WSMessageType =
+  | "chat_message"
+  | "pomodoro_start"
+  | "pomodoro_reset"
+  | "pomodoro_pause"
+  | "presence_ping"
+  | "presence"
+  | "voice_join"
+  | "voice_leave"
+  | "voice_mute_user"
+  | "webrtc_offer"
+  | "webrtc_answer"
+  | "webrtc_ice"
+  | "ai_shared_message"
+  | "ai_shared_typing"
+  | "ai_shared_citations";
 
 export interface PomodoroStartPayload {
   duration_minutes: number;
   started_at: string;
+  session_type: "pomodoro" | "short_break" | "long_break";
+}
+
+export interface PomodoroStartRequest {
+  duration_minutes: number;
+  started_at?: string;
   session_type: "pomodoro" | "short_break" | "long_break";
 }
 
@@ -34,11 +56,16 @@ export interface RoomWebSocketOptions {
 }
 
 export interface RoomWebSocketHandle {
-  sendPomodoroStart: (payload: PomodoroStartPayload) => void;
+  sendPomodoroStart: (payload: PomodoroStartRequest) => void;
   sendPomodoroReset: () => void;
   sendPomodoroPause: () => void;
   sendChatMessage: (content: string) => void;
   sendPresencePing: () => void;
+  sendVoiceEvent: (type: Extract<WSMessageType, "voice_join" | "voice_leave" | "voice_mute_user" | "webrtc_offer" | "webrtc_answer" | "webrtc_ice">, payload: Record<string, unknown>) => void;
+  sendAISharedEvent: (
+    type: Extract<WSMessageType, "ai_shared_message" | "ai_shared_typing" | "ai_shared_citations">,
+    payload: Record<string, unknown>
+  ) => void;
   onlineUserIds: Set<string>;
   lastPomodoroStart: PomodoroStartPayload & { user_id: string } | null;
   isConnected: boolean;
@@ -60,11 +87,12 @@ export function createRoomWebSocket(
   const maxReconnectAttempts = 5;
   const reconnectDelay = 2000;
 
-  function connect() {
-    if (!roomId || ws?.readyState === WebSocket.OPEN) return;
-
+  function openWs(accessToken: string | null) {
+    const wsUrl = accessToken
+      ? `${url}${url.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(accessToken)}`
+      : url;
     try {
-      ws = new WebSocket(url);
+      ws = new WebSocket(wsUrl);
       ws.onopen = () => {
         isConnected = true;
         reconnectAttempts = 0;
@@ -120,6 +148,15 @@ export function createRoomWebSocket(
     }
   }
 
+  function connect() {
+    if (!roomId || ws?.readyState === WebSocket.OPEN) return;
+
+    fetch(`${API_BASE}/api/v1/auth/ws-token`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() as Promise<{ access_token: string }> : Promise.reject(new Error("ws-token failed"))))
+      .then((data) => openWs(data.access_token))
+      .catch(() => openWs(null));
+  }
+
   function disconnect() {
     if (ws) {
       ws.close();
@@ -140,6 +177,8 @@ export function createRoomWebSocket(
     sendPomodoroPause: () => send("pomodoro_pause", {}),
     sendChatMessage: (content) => send("chat_message", { content }),
     sendPresencePing: () => send("presence_ping", {}),
+    sendVoiceEvent: (type, payload) => send(type, payload),
+    sendAISharedEvent: (type, payload) => send(type, payload),
     get onlineUserIds() {
       return onlineUserIds;
     },

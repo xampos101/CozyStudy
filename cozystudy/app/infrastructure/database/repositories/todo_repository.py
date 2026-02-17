@@ -73,6 +73,25 @@ class TodoRepository:
         await self._session.flush()
         return todo
 
+    async def update(
+        self,
+        todo: TodoModel,
+        *,
+        title: str | None = None,
+        description: str | None = None,
+        priority: int | None = None,
+    ) -> TodoModel:
+        """Update editable todo fields."""
+        if title is not None:
+            todo.title = title
+        if description is not None:
+            todo.description = description
+        if priority is not None:
+            todo.priority = priority
+        todo.updated_at = datetime.utcnow()
+        await self._session.flush()
+        return todo
+
     async def delete(self, todo: TodoModel) -> None:
         """Delete a todo."""
         await self._session.delete(todo)

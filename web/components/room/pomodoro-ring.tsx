@@ -14,7 +14,7 @@ export function PomodoroRing({
   size = 240,
   strokeWidth = 12,
   className,
-}: PomodoroRingProps) {
+}: Readonly<PomodoroRingProps>) {
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference * (1 - Math.min(100, Math.max(0, value)) / 100);

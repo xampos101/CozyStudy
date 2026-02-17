@@ -37,7 +37,8 @@ function toUserPublic(u: MockUser): UserPublic {
 }
 
 /** Demo login – accepts any credentials and returns mock user. */
-export async function demoLogin(_payload: LoginPayload): Promise<AuthResponse> {
+export async function demoLogin(payload: LoginPayload): Promise<AuthResponse> {
+  void payload;
   await delay();
   return {
     access_token: "demo-access-token",
@@ -47,7 +48,8 @@ export async function demoLogin(_payload: LoginPayload): Promise<AuthResponse> {
 }
 
 /** Demo register – accepts any payload and returns mock user. */
-export async function demoRegister(_payload: RegisterPayload): Promise<AuthResponse> {
+export async function demoRegister(payload: RegisterPayload): Promise<AuthResponse> {
+  void payload;
   await delay();
   return {
     access_token: "demo-access-token",
@@ -87,7 +89,8 @@ export async function demoGetNotes(): Promise<MockNote[]> {
 }
 
 /** Get demo chat messages for a room. */
-export async function demoGetChatMessages(_roomId: string): Promise<MockChatMessage[]> {
+export async function demoGetChatMessages(roomId: string): Promise<MockChatMessage[]> {
+  void roomId;
   await delay();
   return [...MOCK_CHAT_MESSAGES];
 }

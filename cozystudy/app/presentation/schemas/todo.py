@@ -19,6 +19,14 @@ class TodoCreateRequest(BaseModel):
     priority: int = Field(default=0, ge=0, le=2)
 
 
+class TodoUpdateRequest(BaseModel):
+    """Update todo payload."""
+
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=2000)
+    priority: int | None = Field(default=None, ge=0, le=2)
+
+
 class TodoPublic(BaseModel):
     """Public todo payload."""
 

@@ -21,11 +21,13 @@ from pathlib import Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.config import get_settings
+from cozystudy.app.application.use_cases.ai.image_request import maybe_handle_image_request
 from cozystudy.app.infrastructure.database.repositories.ai_chat_repository import AIChatRepository
 from cozystudy.app.infrastructure.database.repositories.auth_repository import AuthRepository
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.database.repositories.todo_repository import TodoRepository
 from cozystudy.app.infrastructure.external.ai.openai_client import LLMMessage, OpenAICompatibleClient
+from cozystudy.app.infrastructure.security.input_sanitizer import InputSanitizer
 from cozystudy.app.shared.exceptions import AuthError, NotFoundError, RateLimitError
 
 _log = logging.getLogger(__name__)
@@ -50,6 +52,13 @@ def _extract_todo_titles(text: str, *, max_items: int = 12) -> list[str]:
             continue
         # Remove common bullet/number prefixes.
         line = re.sub(r"^(\d+[\.\)]\s*|[-*•]\s*)", "", line).strip()
+        # Remove common markdown wrappers and leftovers (e.g. **task**, *task*).
+        line = re.sub(r"\*\*(.*?)\*\*", r"\1", line)
+        line = re.sub(r"(?<!\*)\*([^*]+?)\*(?!\*)", r"\1", line)
+        line = re.sub(r"`([^`]+)`", r"\1", line)
+        line = re.sub(r"^#+\s*", "", line)
+        line = re.sub(r"\*+", "", line).strip()
+        line = re.sub(r"\s+", " ", line).strip()
         if not line or len(line) < 4:
             continue
         if len(line) > 255:
@@ -96,6 +105,8 @@ async def chat_with_note(
         NotFoundError: If note does not exist or is not accessible.
         AuthError: If session is not owned by user.
     """
+
+    prompt = InputSanitizer.sanitize_markdown(prompt)
 
     # Rate limit: 50 requests/hour per user on ai_chat.
     allowed, _count, _window = await AuthRepository(session).increment_rate_limit(
@@ -176,39 +187,49 @@ async def chat_with_note(
     
     # RAG: Check for indexed PDF attachments in chat session
     indexed_chat_pdfs = await chat_repo.list_indexed_attachments(chat_session_id)
-    
+    chat_citations: list[dict] = []
+
     if indexed_chat_pdfs:
         _log.info("rag_chat_retrieving_session", session_id=str(chat_session_id), num_pdfs=len(indexed_chat_pdfs))
-        
+
         try:
             from cozystudy.app.application.services.rag_service import RAGService
             rag_service = RAGService(settings)
-            
+
             for pdf_attachment in indexed_chat_pdfs:
                 try:
                     chunks_path = Path(settings.vector_storage_dir) / f"{pdf_attachment.id}_chunks.json"
-                    
+
                     if not chunks_path.exists():
                         _log.warning("rag_chunks_missing_chat", attachment_id=str(pdf_attachment.id))
                         continue
-                    
+
                     with open(chunks_path, "r", encoding="utf-8") as f:
                         pdf_chunks: list[str] = json.load(f)
-                    
+
                     relevant = await rag_service.retrieve_relevant_chunks(
                         query=prompt,
                         attachment_id=pdf_attachment.id,
                         chunks=pdf_chunks,
                         top_k=3,
                     )
-                    
+
                     if relevant:
                         pdf_context += f"\n\n=== Chat PDF: {pdf_attachment.file_name} ===\n"
                         pdf_context += "\n\n".join(relevant)
-                        
+                        for chunk_text in relevant:
+                            chunk_index = next((i for i, c in enumerate(pdf_chunks) if c == chunk_text), 0)
+                            chat_citations.append({
+                                "source_id": str(pdf_attachment.id),
+                                "title": pdf_attachment.file_name,
+                                "chunk_index": chunk_index,
+                                "page_number": None,
+                                "quote": (chunk_text[:280] + "…") if len(chunk_text) > 280 else chunk_text,
+                            })
+
                 except Exception:
                     _log.exception("rag_retrieval_error_chat", attachment_id=str(pdf_attachment.id))
-                    
+
         except Exception:
             _log.exception("rag_service_error_session", session_id=str(chat_session_id))
 
@@ -217,6 +238,19 @@ async def chat_with_note(
 
     # Store user message first (tokens unknown at this point).
     await chat_repo.add_message(session_id=chat_session_id, role="user", content=prompt, tokens_used=None)
+
+    # Image requests return a Pollinations markdown image tag directly.
+    if action == "chat":
+        image_markdown = await maybe_handle_image_request(prompt=prompt, client=client, model=model_name)
+        if image_markdown is not None:
+            await chat_repo.add_message(
+                session_id=chat_session_id,
+                role="assistant",
+                content=image_markdown,
+                tokens_used=None,
+            )
+            await session.commit()
+            return chat_session_id, image_markdown, None
 
     # Build system prompt based on action
     if action == "summarize":
@@ -271,7 +305,13 @@ async def chat_with_note(
     assistant = result.content.strip()
     tokens = result.total_tokens if isinstance(result.total_tokens, int) else None
 
-    await chat_repo.add_message(session_id=chat_session_id, role="assistant", content=assistant, tokens_used=tokens)
+    await chat_repo.add_message(
+        session_id=chat_session_id,
+        role="assistant",
+        content=assistant,
+        tokens_used=tokens,
+        citations_json=chat_citations if chat_citations else None,
+    )
 
     created_note_id: uuid.UUID | None = None
 

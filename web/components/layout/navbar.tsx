@@ -4,7 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
 import { BookOpen, LayoutGrid, FileText, MessageSquare, User, LogOut, ChevronDown, Sparkles } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -13,9 +13,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useDemo, useIsDemoMode } from "@/lib/demo-context";
-import { getStoredDemoSession, clearStoredDemoSession } from "@/lib/auth-demo";
 import { getMe, logout } from "@/lib/api";
+import { useAuthModal } from "@/components/auth/auth-modal-provider";
 
 const navLinks = [
   { href: "/", label: "Home", icon: LayoutGrid },
@@ -28,49 +27,80 @@ const navLinks = [
 export function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
-  const isDemo = useIsDemoMode();
-  const { setDemoMode } = useDemo();
+  const { openAuthModal } = useAuthModal();
 
   const [realUser, setRealUser] = useState<{ username: string } | null>(null);
-  const [authLoading, setAuthLoading] = useState(!isDemo);
-  const [mounted, setMounted] = useState(false);
-
-  const demoSession = typeof window !== "undefined" ? getStoredDemoSession() : null;
-  const isLoggedIn = isDemo ? !!demoSession : !!realUser;
+  const [authLoading, setAuthLoading] = useState(true);
+  const isLoggedIn = !!realUser;
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
-    if (isDemo) {
-      setAuthLoading(false);
-      return;
-    }
+    queueMicrotask(() => setAuthLoading(true));
     getMe()
       .then((u) => setRealUser({ username: u.username }))
       .catch(() => setRealUser(null))
       .finally(() => setAuthLoading(false));
-  }, [isDemo, pathname]);
+  }, [pathname]);
 
   async function handleLogout() {
-    if (isDemo) {
-      clearStoredDemoSession();
-      setDemoMode(true);
-      router.push("/login");
-      router.refresh();
-      return;
-    }
     try {
       await logout();
       setRealUser(null);
-      router.push("/login");
       router.refresh();
     } catch {
       setRealUser(null);
-      router.push("/login");
       router.refresh();
     }
+  }
+
+  let authContent: ReactNode;
+  if (authLoading) {
+    authContent = <span className="text-sm text-muted-foreground">…</span>;
+  } else if (isLoggedIn) {
+    authContent = (
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="outline"
+            size="default"
+            className="gap-1.5 rounded-xl border-rust-brown-200 transition-cozy"
+          >
+            <User className="size-5" />
+            <span className="hidden sm:inline">{realUser?.username}</span>
+            <ChevronDown className="size-5 opacity-50" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" className="w-48">
+          <DropdownMenuItem asChild>
+            <Link href="/profile" className="flex cursor-pointer items-center gap-2">
+              <User className="size-5" />
+              Profile
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="destructive"
+            onClick={handleLogout}
+            className="cursor-pointer gap-2"
+          >
+            <LogOut className="size-5" />
+            Logout
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    );
+  } else {
+    authContent = (
+      <Button
+        type="button"
+        variant="outline"
+        size="default"
+        className="gap-1.5 rounded-xl border-rust-brown-200 transition-cozy"
+        onClick={() => openAuthModal("login")}
+      >
+        <User className="size-5" />
+        Sign in
+      </Button>
+    );
   }
 
   return (
@@ -113,72 +143,7 @@ export function Navbar() {
         </nav>
 
         <div className="flex items-center gap-2">
-          {mounted && (
-            <button
-              type="button"
-              onClick={() => setDemoMode(!isDemo)}
-              className="rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors hover:bg-muted"
-              title={isDemo ? "Switch to real API" : "Switch to demo mode"}
-              aria-pressed={isDemo}
-            >
-              {isDemo ? (
-                <span className="rounded-full bg-tea-green px-2.5 py-0.5 text-rust-brown-900">
-                  Demo
-                </span>
-              ) : (
-                <span className="rounded-full bg-rust-brown-200 px-2.5 py-0.5 text-rust-brown-800">
-                  Live
-                </span>
-              )}
-            </button>
-          )}
-          {authLoading ? (
-            <span className="text-sm text-muted-foreground">…</span>
-          ) : isLoggedIn ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="outline"
-                  size="default"
-                  className="gap-1.5 rounded-xl border-rust-brown-200 transition-cozy"
-                >
-                  <User className="size-5" />
-                  <span className="hidden sm:inline">
-                    {isDemo ? demoSession?.user.username : realUser?.username}
-                  </span>
-                  <ChevronDown className="size-5 opacity-50" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem asChild>
-                  <Link href="/profile" className="flex cursor-pointer items-center gap-2">
-                    <User className="size-5" />
-                    Profile
-                  </Link>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  onClick={handleLogout}
-                  className="cursor-pointer gap-2"
-                >
-                  <LogOut className="size-5" />
-                  Logout
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : (
-            <Link href="/login">
-              <Button
-                variant="outline"
-                size="default"
-                className="gap-1.5 rounded-xl border-rust-brown-200 transition-cozy"
-              >
-                <User className="size-5" />
-                Sign in
-              </Button>
-            </Link>
-          )}
+          {authContent}
         </div>
       </div>
     </header>

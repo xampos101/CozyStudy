@@ -1,13 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import Image from "next/image";
+import { useParams, useRouter } from "next/navigation";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import DOMPurify from "dompurify";
 import {
   Loader2,
   Heart,
   User,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   Download,
   MessageSquare,
@@ -17,6 +21,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
+import { useToast } from "@/components/ui/toast";
 import { useDemo } from "@/lib/demo-context";
 import {
   getForumPost,
@@ -28,14 +34,218 @@ import {
   deleteForumComment,
   getMe,
   type ForumPostPublic,
+  type ForumPostAttachment,
   type ForumPostComment,
   type ForumPostCommentAttachment,
 } from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const ALLOWED_ATTACHMENT_MIME = new Set([
+  "image/jpeg",
+  "image/png",
+  "application/pdf",
+]);
+
+function sanitizeHtml(content: string): string {
+  return DOMPurify.sanitize(content, { USE_PROFILES: { html: true } });
+}
+
+function buildAttachmentUrl(filePath: string): string {
+  if (/^https?:\/\//i.test(filePath)) {
+    return filePath;
+  }
+  const normalizedPath = filePath.replaceAll("\\", "/").replace(/^\/+/, "");
+  if (normalizedPath.startsWith("uploads/")) {
+    return `${API_BASE}/${normalizedPath}`;
+  }
+  return `${API_BASE}/uploads/${normalizedPath}`;
+}
+
+type AttachmentLike = ForumPostAttachment | ForumPostCommentAttachment;
+type UploadFailure = { fileName: string; reason: string };
+
+function isPdfAttachment(mimeType: string): boolean {
+  return mimeType === "application/pdf";
+}
+
+function AttachmentImageCarousel({
+  attachments,
+  maxHeightClassName,
+}: Readonly<{
+  attachments: AttachmentLike[];
+  maxHeightClassName: string;
+}>) {
+  const imageAttachments = useMemo(
+    () => attachments.filter((att) => att.mime_type.startsWith("image/")),
+    [attachments]
+  );
+  const [currentIndex, setCurrentIndex] = useState(0);
+
+  if (imageAttachments.length === 0) return null;
+
+  const hasMultiple = imageAttachments.length > 1;
+  const currentAttachment = imageAttachments[currentIndex % imageAttachments.length];
+
+  const goPrevious = () => {
+    if (!hasMultiple) return;
+    setCurrentIndex((prev) => (prev - 1 + imageAttachments.length) % imageAttachments.length);
+  };
+
+  const goNext = () => {
+    if (!hasMultiple) return;
+    setCurrentIndex((prev) => (prev + 1) % imageAttachments.length);
+  };
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-rust-brown-200">
+      <div className="relative">
+        <Image
+          src={buildAttachmentUrl(currentAttachment.file_path)}
+          alt={currentAttachment.file_name}
+          width={1200}
+          height={800}
+          unoptimized
+          className={`${maxHeightClassName} w-full object-contain bg-muted`}
+        />
+        {hasMultiple && (
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="absolute left-2 top-1/2 size-8 -translate-y-1/2 rounded-full"
+              onClick={goPrevious}
+              aria-label="Previous image"
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="absolute right-2 top-1/2 size-8 -translate-y-1/2 rounded-full"
+              onClick={goNext}
+              aria-label="Next image"
+            >
+              <ChevronRight className="size-4" />
+            </Button>
+            <div className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-white">
+              {currentIndex + 1} / {imageAttachments.length}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground">
+        <span className="truncate">{currentAttachment.file_name}</span>
+        <a
+          href={buildAttachmentUrl(currentAttachment.file_path)}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="ml-2 flex items-center gap-1 hover:text-foreground"
+        >
+          <Download className="size-3" />
+          Download
+        </a>
+      </div>
+    </div>
+  );
+}
+
+function AttachmentPdfCarousel({
+  attachments,
+  viewerHeightClassName,
+}: Readonly<{
+  attachments: AttachmentLike[];
+  viewerHeightClassName: string;
+}>) {
+  const pdfAttachments = useMemo(
+    () => attachments.filter((att) => isPdfAttachment(att.mime_type)),
+    [attachments]
+  );
+  const [currentIndex, setCurrentIndex] = useState(0);
+
+  if (pdfAttachments.length === 0) return null;
+
+  const hasMultiple = pdfAttachments.length > 1;
+  const currentAttachment = pdfAttachments[currentIndex % pdfAttachments.length];
+  const currentUrl = buildAttachmentUrl(currentAttachment.file_path);
+
+  const goPrevious = () => {
+    if (!hasMultiple) return;
+    setCurrentIndex((prev) => (prev - 1 + pdfAttachments.length) % pdfAttachments.length);
+  };
+
+  const goNext = () => {
+    if (!hasMultiple) return;
+    setCurrentIndex((prev) => (prev + 1) % pdfAttachments.length);
+  };
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-rust-brown-200">
+      <div className="relative bg-muted">
+        <iframe
+          src={`${currentUrl}#toolbar=1&navpanes=1&scrollbar=1`}
+          title={currentAttachment.file_name}
+          className={`${viewerHeightClassName} w-full`}
+        />
+        {hasMultiple && (
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="absolute left-2 top-2 size-8 rounded-full"
+              onClick={goPrevious}
+              aria-label="Previous PDF"
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon"
+              className="absolute right-2 top-2 size-8 rounded-full"
+              onClick={goNext}
+              aria-label="Next PDF"
+            >
+              <ChevronRight className="size-4" />
+            </Button>
+            <div className="absolute bottom-2 right-2 rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-white">
+              {currentIndex + 1} / {pdfAttachments.length}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground">
+        <span className="truncate">{currentAttachment.file_name}</span>
+        <div className="ml-2 flex items-center gap-3">
+          <a
+            href={currentUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="hover:text-foreground"
+          >
+            Open
+          </a>
+          <a
+            href={currentUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex items-center gap-1 hover:text-foreground"
+          >
+            <Download className="size-3" />
+            Download
+          </a>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export default function ForumPostPage() {
   const params = useParams();
+  const router = useRouter();
   const postId = params.id as string;
   const { isDemoMode } = useDemo();
   const [post, setPost] = useState<ForumPostPublic | null>(null);
@@ -50,6 +260,35 @@ export default function ForumPostPage() {
   const commentFileInputRef = useRef<HTMLInputElement>(null);
   const replyFileInputRef = useRef<HTMLInputElement>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [pendingDeletePost, setPendingDeletePost] = useState(false);
+  const [pendingDeleteCommentId, setPendingDeleteCommentId] = useState<string | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const { showToast } = useToast();
+
+  const validateSelectedFiles = useCallback(
+    (files: File[]) => {
+      const accepted: File[] = [];
+      const rejected: string[] = [];
+      for (const file of files) {
+        const mimeAllowed = ALLOWED_ATTACHMENT_MIME.has(file.type);
+        const extensionAllowed = /\.(pdf|png|jpe?g)$/i.test(file.name);
+        const sizeAllowed = file.size > 0 && file.size <= MAX_ATTACHMENT_BYTES;
+        if ((mimeAllowed || extensionAllowed) && sizeAllowed) {
+          accepted.push(file);
+          continue;
+        }
+        const reason = !sizeAllowed ? "too large (max 10MB)" : "unsupported type";
+        rejected.push(`${file.name} (${reason})`);
+      }
+      if (rejected.length > 0) {
+        const message = `Some files were rejected: ${rejected.join(", ")}`;
+        setError(message);
+        showToast(message, "error");
+      }
+      return accepted;
+    },
+    [showToast]
+  );
 
   const fetchPost = useCallback(async () => {
     if (!postId || isDemoMode) return;
@@ -89,7 +328,7 @@ export default function ForumPostPage() {
           : null
       );
     } catch {
-      // ignore
+      showToast("Failed to update like.", "error");
     }
   };
 
@@ -113,28 +352,31 @@ export default function ForumPostPage() {
         };
       });
     } catch {
-      // ignore
+      showToast("Failed to update comment like.", "error");
     }
   };
 
   const uploadCommentFiles = async (
     commentId: string,
     files: File[]
-  ): Promise<ForumPostCommentAttachment[]> => {
+  ): Promise<{
+    uploaded: ForumPostCommentAttachment[];
+    failed: UploadFailure[];
+  }> => {
     const uploaded: ForumPostCommentAttachment[] = [];
-    let failed = 0;
+    const failed: UploadFailure[] = [];
     for (const file of files) {
       try {
         const att = await uploadForumCommentAttachment(commentId, file);
         uploaded.push(att);
-      } catch {
-        failed += 1;
+      } catch (error) {
+        failed.push({
+          fileName: file.name,
+          reason: error instanceof Error ? error.message : "upload failed",
+        });
       }
     }
-    if (failed > 0) {
-      setError("Some attachments failed to upload.");
-    }
-    return uploaded;
+    return { uploaded, failed };
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -143,7 +385,7 @@ export default function ForumPostPage() {
     setCommentSubmitting(true);
     try {
       const comment = await createForumComment(post.id, commentText.trim());
-      const attachments = await uploadCommentFiles(comment.id, commentFiles);
+      const { uploaded: attachments, failed } = await uploadCommentFiles(comment.id, commentFiles);
       setPost((p) =>
         p
           ? {
@@ -158,8 +400,22 @@ export default function ForumPostPage() {
       );
       setCommentText("");
       setCommentFiles([]);
+      if (commentFiles.length === 0) {
+        showToast("Comment added.", "success");
+      } else if (failed.length === 0) {
+        showToast("Comment and attachments uploaded.", "success");
+      } else if (failed.length === commentFiles.length) {
+        const summary = "Comment added, but all attachments failed to upload.";
+        setError(`${summary} ${failed.map((f) => `${f.fileName}: ${f.reason}`).join(" | ")}`);
+        showToast(summary, "error");
+      } else {
+        const summary = `Comment added, but ${failed.length}/${commentFiles.length} attachments failed.`;
+        setError(`${summary} ${failed.map((f) => `${f.fileName}: ${f.reason}`).join(" | ")}`);
+        showToast(summary, "error");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to add comment");
+      showToast(e instanceof Error ? e.message : "Failed to add comment", "error");
     } finally {
       setCommentSubmitting(false);
     }
@@ -171,7 +427,7 @@ export default function ForumPostPage() {
     setCommentSubmitting(true);
     try {
       const comment = await createForumComment(post.id, replyText.trim(), replyFor);
-      const attachments = await uploadCommentFiles(comment.id, replyFiles);
+      const { uploaded: attachments, failed } = await uploadCommentFiles(comment.id, replyFiles);
       setPost((p) =>
         p
           ? {
@@ -187,8 +443,22 @@ export default function ForumPostPage() {
       setReplyText("");
       setReplyFiles([]);
       setReplyFor(null);
+      if (replyFiles.length === 0) {
+        showToast("Reply added.", "success");
+      } else if (failed.length === 0) {
+        showToast("Reply and attachments uploaded.", "success");
+      } else if (failed.length === replyFiles.length) {
+        const summary = "Reply added, but all attachments failed to upload.";
+        setError(`${summary} ${failed.map((f) => `${f.fileName}: ${f.reason}`).join(" | ")}`);
+        showToast(summary, "error");
+      } else {
+        const summary = `Reply added, but ${failed.length}/${replyFiles.length} attachments failed.`;
+        setError(`${summary} ${failed.map((f) => `${f.fileName}: ${f.reason}`).join(" | ")}`);
+        showToast(summary, "error");
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to add reply");
+      showToast(e instanceof Error ? e.message : "Failed to add reply", "error");
     } finally {
       setCommentSubmitting(false);
     }
@@ -196,17 +466,24 @@ export default function ForumPostPage() {
 
   const handleDeletePost = async () => {
     if (!post) return;
-    if (!confirm("Delete this post?")) return;
+    setDeleteSubmitting(true);
     try {
       await deleteForumPost(post.id);
-      window.location.href = "/forum";
+      showToast("Post deleted successfully.", "success");
+      router.push("/forum");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to delete post");
+      showToast(e instanceof Error ? e.message : "Failed to delete post", "error");
+    } finally {
+      setDeleteSubmitting(false);
+      setPendingDeletePost(false);
     }
   };
 
-  const handleDeleteComment = async (commentId: string) => {
-    if (!confirm("Delete this comment?")) return;
+  const handleDeleteComment = async () => {
+    const commentId = pendingDeleteCommentId;
+    if (!commentId) return;
+    setDeleteSubmitting(true);
     try {
       await deleteForumComment(commentId);
       setPost((p) =>
@@ -218,8 +495,13 @@ export default function ForumPostPage() {
             }
           : null
       );
+      showToast("Comment deleted successfully.", "success");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to delete comment");
+      showToast(e instanceof Error ? e.message : "Failed to delete comment", "error");
+    } finally {
+      setDeleteSubmitting(false);
+      setPendingDeleteCommentId(null);
     }
   };
 
@@ -238,16 +520,22 @@ export default function ForumPostPage() {
   const isImage = (mimeType: string) => mimeType.startsWith("image/");
 
   const handleCommentFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    setCommentFiles((prev) => [...prev, ...Array.from(files)]);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    const accepted = validateSelectedFiles(files);
+    if (accepted.length > 0) {
+      setCommentFiles((prev) => [...prev, ...accepted]);
+    }
     if (commentFileInputRef.current) commentFileInputRef.current.value = "";
   };
 
   const handleReplyFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
-    setReplyFiles((prev) => [...prev, ...Array.from(files)]);
+    const files = Array.from(e.target.files ?? []);
+    if (files.length === 0) return;
+    const accepted = validateSelectedFiles(files);
+    if (accepted.length > 0) {
+      setReplyFiles((prev) => [...prev, ...accepted]);
+    }
     if (replyFileInputRef.current) replyFileInputRef.current.value = "";
   };
 
@@ -279,12 +567,29 @@ export default function ForumPostPage() {
 
   const renderAttachments = (attachments?: ForumPostCommentAttachment[]) => {
     if (!attachments || attachments.length === 0) return null;
+    const imageAttachments = attachments.filter((att) => isImage(att.mime_type));
+    const pdfAttachments = attachments.filter((att) => isPdfAttachment(att.mime_type));
+    const fileAttachments = attachments.filter(
+      (att) => !isImage(att.mime_type) && !isPdfAttachment(att.mime_type)
+    );
     return (
       <div className="mt-2 space-y-2">
-        {attachments.map((att) => (
+        {imageAttachments.length > 0 && (
+          <AttachmentImageCarousel
+            attachments={imageAttachments}
+            maxHeightClassName="max-h-[260px]"
+          />
+        )}
+        {pdfAttachments.length > 0 && (
+          <AttachmentPdfCarousel
+            attachments={pdfAttachments}
+            viewerHeightClassName="h-[480px]"
+          />
+        )}
+        {fileAttachments.map((att) => (
           <a
             key={att.id}
-            href={`${API_BASE}/uploads/${att.file_path}`}
+            href={buildAttachmentUrl(att.file_path)}
             target="_blank"
             rel="noopener noreferrer"
             className="flex items-center gap-2 rounded-lg bg-muted px-2 py-1 text-xs hover:bg-muted/80 transition-colors"
@@ -363,7 +668,7 @@ export default function ForumPostPage() {
                 variant="ghost"
                 size="sm"
                 className="text-muted-foreground hover:text-destructive"
-                onClick={handleDeletePost}
+                onClick={() => setPendingDeletePost(true)}
               >
                 <Trash2 className="size-4" />
               </Button>
@@ -409,9 +714,10 @@ export default function ForumPostPage() {
           {/* Content */}
           <div className="mt-6">
             {post.content ? (
-              <div className="whitespace-pre-wrap text-foreground">
-                {post.content}
-              </div>
+              <div
+                className="prose prose-sm max-w-none text-foreground prose-headings:text-rust-brown-900 prose-p:text-foreground prose-strong:text-rust-brown-900 prose-em:text-foreground prose-a:text-primary"
+                dangerouslySetInnerHTML={{ __html: sanitizeHtml(post.content) }}
+              />
             ) : (
               <p className="text-muted-foreground">No content.</p>
             )}
@@ -424,31 +730,27 @@ export default function ForumPostPage() {
                 Attachments
               </h3>
               <div className="mt-3 space-y-3">
-                {post.attachments.map((att) =>
-                  isImage(att.mime_type) ? (
-                    <div key={att.id} className="rounded-xl overflow-hidden border border-rust-brown-200">
-                      <img
-                        src={`${API_BASE}/uploads/${att.file_path}`}
-                        alt={att.file_name}
-                        className="max-h-[500px] w-full object-contain bg-muted"
-                      />
-                      <div className="flex items-center justify-between px-3 py-2 text-xs text-muted-foreground">
-                        <span>{att.file_name}</span>
-                        <a
-                          href={`${API_BASE}/uploads/${att.file_path}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center gap-1 hover:text-foreground"
-                        >
-                          <Download className="size-3" />
-                          Download
-                        </a>
-                      </div>
-                    </div>
-                  ) : (
+                {post.attachments.some((att) => isImage(att.mime_type)) && (
+                  <AttachmentImageCarousel
+                    attachments={post.attachments.filter((att) => isImage(att.mime_type))}
+                    maxHeightClassName="max-h-[500px]"
+                  />
+                )}
+                {post.attachments.some((att) => isPdfAttachment(att.mime_type)) && (
+                  <AttachmentPdfCarousel
+                    attachments={post.attachments.filter((att) => isPdfAttachment(att.mime_type))}
+                    viewerHeightClassName="h-[680px]"
+                  />
+                )}
+                {post.attachments
+                  .filter(
+                    (att) =>
+                      !isImage(att.mime_type) && !isPdfAttachment(att.mime_type)
+                  )
+                  .map((att) => (
                     <a
                       key={att.id}
-                      href={`${API_BASE}/uploads/${att.file_path}`}
+                      href={buildAttachmentUrl(att.file_path)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="flex items-center gap-3 rounded-xl border border-rust-brown-200 p-3 text-sm hover:bg-muted transition-colors"
@@ -465,8 +767,7 @@ export default function ForumPostPage() {
                       </div>
                       <Download className="size-4 text-muted-foreground" />
                     </a>
-                  )
-                )}
+                  ))}
               </div>
             </div>
           )}
@@ -514,6 +815,7 @@ export default function ForumPostPage() {
                 >
                   <span className="max-w-[140px] truncate">{file.name}</span>
                   <button type="button" onClick={() => removeCommentFile(i)}>
+                    <span className="sr-only">Remove attachment {file.name}</span>
                     <X className="size-3" />
                   </button>
                 </div>
@@ -546,7 +848,8 @@ export default function ForumPostPage() {
                   node={comment}
                   depth={0}
                   onToggleLike={handleToggleCommentLike}
-                  onDeleteComment={handleDeleteComment}
+                  onDeleteComment={() => void handleDeleteComment()}
+                  onRequestDeleteComment={(commentId) => setPendingDeleteCommentId(commentId)}
                   currentUserId={currentUserId}
                   onReply={() => setReplyFor(comment.id)}
                   replyFor={replyFor}
@@ -567,6 +870,28 @@ export default function ForumPostPage() {
           </div>
         </section>
       </div>
+      <ConfirmationDialog
+        open={pendingDeletePost}
+        onOpenChange={setPendingDeletePost}
+        title="Delete post"
+        description="Are you sure you want to delete this post?"
+        confirmLabel="Delete"
+        destructive
+        loading={deleteSubmitting}
+        onConfirm={handleDeletePost}
+      />
+      <ConfirmationDialog
+        open={pendingDeleteCommentId !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteCommentId(null);
+        }}
+        title="Delete comment"
+        description="Are you sure you want to delete this comment?"
+        confirmLabel="Delete"
+        destructive
+        loading={deleteSubmitting}
+        onConfirm={handleDeleteComment}
+      />
     </div>
   );
 }
@@ -578,6 +903,7 @@ function CommentNodeView({
   depth,
   onToggleLike,
   onDeleteComment,
+  onRequestDeleteComment,
   currentUserId,
   onReply,
   replyFor,
@@ -596,7 +922,8 @@ function CommentNodeView({
   node: CommentNode;
   depth: number;
   onToggleLike: (comment: ForumPostComment) => void;
-  onDeleteComment: (commentId: string) => void;
+  onDeleteComment: () => void;
+  onRequestDeleteComment: (commentId: string) => void;
   currentUserId: string | null;
   onReply: () => void;
   replyFor: string | null;
@@ -606,7 +933,7 @@ function CommentNodeView({
   replyFiles: File[];
   handleReplyFileSelect: (e: React.ChangeEvent<HTMLInputElement>) => void;
   removeReplyFile: (index: number) => void;
-  replyFileInputRef: React.RefObject<HTMLInputElement>;
+  replyFileInputRef: React.RefObject<HTMLInputElement | null>;
   setReplyFor: (id: string | null) => void;
   commentSubmitting: boolean;
   renderAttachments: (attachments?: ForumPostCommentAttachment[]) => React.ReactNode;
@@ -659,7 +986,7 @@ function CommentNodeView({
               variant="ghost"
               size="sm"
               className="h-7 text-xs text-muted-foreground hover:text-destructive"
-              onClick={() => onDeleteComment(node.id)}
+              onClick={() => onRequestDeleteComment(node.id)}
             >
               <Trash2 className="size-3" />
             </Button>
@@ -700,6 +1027,7 @@ function CommentNodeView({
                 >
                   <span className="max-w-[140px] truncate">{file.name}</span>
                   <button type="button" onClick={() => removeReplyFile(i)}>
+                    <span className="sr-only">Remove attachment {file.name}</span>
                     <X className="size-3" />
                   </button>
                 </div>
@@ -740,6 +1068,7 @@ function CommentNodeView({
               depth={depth + 1}
               onToggleLike={onToggleLike}
               onDeleteComment={onDeleteComment}
+              onRequestDeleteComment={onRequestDeleteComment}
               currentUserId={currentUserId}
               onReply={() => setReplyFor(child.id)}
               replyFor={replyFor}

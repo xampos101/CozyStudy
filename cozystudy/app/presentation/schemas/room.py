@@ -28,12 +28,22 @@ class RoomCreateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=500)
     max_participants: int = Field(default=10, ge=2, le=50)
     is_public: bool = True
+    study_duration_minutes: int = Field(default=25, ge=1, le=180)
+    break_duration_minutes: int = Field(default=5, ge=1, le=60)
 
 
 class RoomJoinRequest(BaseModel):
     """Join room by code payload."""
 
     room_code: str = Field(min_length=6, max_length=10)
+
+
+class RoomUpdateRequest(BaseModel):
+    """Update room settings payload."""
+
+    study_duration_minutes: int | None = Field(default=None, ge=1, le=180)
+    break_duration_minutes: int | None = Field(default=None, ge=1, le=60)
+    background_image_url: str | None = Field(default=None, max_length=500)
 
 
 class RoomPublic(BaseModel):
@@ -48,6 +58,9 @@ class RoomPublic(BaseModel):
     max_participants: int
     is_public: bool
     room_code: str
+    study_duration_minutes: int
+    break_duration_minutes: int
+    background_image_url: str | None = None
     created_at: datetime
     participants: list[RoomParticipantPublic] = Field(default_factory=list)
 
@@ -90,3 +103,6 @@ class RoomPreviewPublic(BaseModel):
     room_code: str
     participant_count: int
     max_participants: int
+    study_duration_minutes: int
+    break_duration_minutes: int
+    background_image_url: str | None = None

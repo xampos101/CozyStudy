@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.infrastructure.database.models.forum_post import ForumPostModel
 from cozystudy.app.infrastructure.database.models.note import NoteAttachmentModel, NoteModel
+from cozystudy.app.infrastructure.security.data_encryption import DataEncryptionService
+from cozystudy.app.shared.exceptions import AppError
 
 
 class NoteRepository:
@@ -24,6 +26,12 @@ class NoteRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self._encryption: DataEncryptionService | None = None
+        try:
+            self._encryption = DataEncryptionService.from_settings()
+        except AppError:
+            # Keep compatibility for environments that have not configured field encryption yet.
+            self._encryption = None
 
     async def get_by_id(self, note_id: uuid.UUID) -> NoteModel | None:
         """
@@ -86,10 +94,20 @@ class NoteRepository:
         """
 
         now = datetime.utcnow()
+        title_encrypted: str | None = None
+        content_encrypted: str | None = None
+        is_encrypted = False
+        if self._encryption is not None:
+            title_encrypted = self._encryption.encrypt_field(title, context="note:title", user_id=str(user_id))
+            content_encrypted = self._encryption.encrypt_field(content, context="note:content", user_id=str(user_id))
+            is_encrypted = True
         note = NoteModel(
             user_id=user_id,
             title=title,
             content=content,
+            title_encrypted=title_encrypted,
+            content_encrypted=content_encrypted,
+            is_encrypted=is_encrypted,
             content_type=content_type,
             tags=tags,
             is_public=is_public,
@@ -117,10 +135,27 @@ class NoteRepository:
 
         note.title = title
         note.content = content
+        if self._encryption is not None:
+            note.title_encrypted = self._encryption.encrypt_field(title, context="note:title", user_id=str(note.user_id))
+            note.content_encrypted = self._encryption.encrypt_field(content, context="note:content", user_id=str(note.user_id))
+            note.is_encrypted = True
         note.tags = tags
         note.updated_at = datetime.utcnow()
         await self._session.flush()
         return note
+
+    async def delete(self, note: NoteModel) -> None:
+        """
+        Delete a note.
+
+        Args:
+            note: Existing note model.
+
+        Returns:
+            None
+        """
+        await self._session.delete(note)
+        await self._session.flush()
 
     async def add_attachment(
         self,

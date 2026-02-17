@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import {
   createRoomWebSocket,
+  type IncomingMessage,
+  type PomodoroStartRequest,
   type PomodoroStartPayload,
 } from "./ws-client";
 
@@ -27,10 +29,12 @@ export function useRoomWebSocket({ roomId, enabled = true }: UseRoomWsOptions) {
   const [pomodoroResetSignal, setPomodoroResetSignal] = useState(0);
   const [pomodoroPauseSignal, setPomodoroPauseSignal] = useState(0);
   const [chatMessages, setChatMessages] = useState<RoomChatMessagePayload[]>([]);
+  const [aiSharedEvents, setAiSharedEvents] = useState<IncomingMessage[]>([]);
   const [isConnected, setIsConnected] = useState(false);
+  const [lastVoiceSignal, setLastVoiceSignal] = useState<IncomingMessage | null>(null);
   const handleRef = useRef<ReturnType<typeof createRoomWebSocket> | null>(null);
 
-  const sendPomodoroStart = useCallback((payload: PomodoroStartPayload) => {
+  const sendPomodoroStart = useCallback((payload: PomodoroStartRequest) => {
     handleRef.current?.sendPomodoroStart(payload);
   }, []);
 
@@ -45,6 +49,26 @@ export function useRoomWebSocket({ roomId, enabled = true }: UseRoomWsOptions) {
   const sendChatMessage = useCallback((content: string) => {
     handleRef.current?.sendChatMessage(content);
   }, []);
+
+  const sendVoiceEvent = useCallback(
+    (
+      type: "voice_join" | "voice_leave" | "voice_mute_user" | "webrtc_offer" | "webrtc_answer" | "webrtc_ice",
+      payload: Record<string, unknown>
+    ) => {
+      handleRef.current?.sendVoiceEvent(type, payload);
+    },
+    []
+  );
+
+  const sendAISharedEvent = useCallback(
+    (
+      type: "ai_shared_message" | "ai_shared_typing" | "ai_shared_citations",
+      payload: Record<string, unknown>
+    ) => {
+      handleRef.current?.sendAISharedEvent(type, payload);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!roomId || !enabled) return;
@@ -106,6 +130,21 @@ export function useRoomWebSocket({ roomId, enabled = true }: UseRoomWsOptions) {
           } else {
             console.warn("Ignored invalid chat payload", msg.payload);
           }
+        } else if (
+          msg.type === "voice_join" ||
+          msg.type === "voice_leave" ||
+          msg.type === "voice_mute_user" ||
+          msg.type === "webrtc_offer" ||
+          msg.type === "webrtc_answer" ||
+          msg.type === "webrtc_ice"
+        ) {
+          setLastVoiceSignal(msg);
+        } else if (
+          msg.type === "ai_shared_message" ||
+          msg.type === "ai_shared_typing" ||
+          msg.type === "ai_shared_citations"
+        ) {
+          setAiSharedEvents((prev) => [...prev, msg]);
         }
       },
       onOpen: () => setIsConnected(true),
@@ -121,6 +160,8 @@ export function useRoomWebSocket({ roomId, enabled = true }: UseRoomWsOptions) {
       setOnlineUserIds(new Set());
       setLastPomodoroStart(null);
       setChatMessages([]);
+      setLastVoiceSignal(null);
+      setAiSharedEvents([]);
       setIsConnected(false);
     };
   }, [roomId, enabled]);
@@ -132,9 +173,13 @@ export function useRoomWebSocket({ roomId, enabled = true }: UseRoomWsOptions) {
     pomodoroPauseSignal,
     chatMessages,
     isConnected,
+    lastVoiceSignal,
     sendPomodoroStart,
     sendPomodoroReset,
     sendPomodoroPause,
     sendChatMessage,
+    sendVoiceEvent,
+    sendAISharedEvent,
+    aiSharedEvents,
   };
 }

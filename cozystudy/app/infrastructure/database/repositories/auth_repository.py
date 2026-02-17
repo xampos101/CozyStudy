@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from cozystudy.app.infrastructure.database.models.auth import RateLimitModel, RefreshTokenModel
+from cozystudy.app.infrastructure.database.models.auth import RateLimitModel, RefreshTokenModel, UserConsentModel
 
 
 class AuthRepository:
@@ -174,4 +174,52 @@ class AuthRepository:
         await self._session.flush()
         allowed = row.request_count <= max_requests
         return allowed, int(row.request_count), window_start
+
+    async def upsert_user_consent(
+        self,
+        *,
+        user_id: uuid.UUID,
+        consent_type: str,
+        version: str,
+        granted: bool,
+        ip_address: str | None,
+    ) -> UserConsentModel:
+        """
+        Upsert a consent record for a user/version/type tuple.
+        """
+        existing = await self._session.execute(
+            select(UserConsentModel).where(
+                UserConsentModel.user_id == user_id,
+                UserConsentModel.consent_type == consent_type,
+                UserConsentModel.version == version,
+            )
+        )
+        row = existing.scalar_one_or_none()
+        if row is None:
+            row = UserConsentModel(
+                user_id=user_id,
+                consent_type=consent_type,
+                version=version,
+                granted=granted,
+                ip_address=ip_address,
+            )
+            self._session.add(row)
+            await self._session.flush()
+            return row
+        row.granted = granted
+        row.ip_address = ip_address
+        row.granted_at = datetime.now(timezone.utc)
+        await self._session.flush()
+        return row
+
+    async def list_user_consents(self, user_id: uuid.UUID) -> list[UserConsentModel]:
+        """
+        List consent records for a user.
+        """
+        res = await self._session.execute(
+            select(UserConsentModel)
+            .where(UserConsentModel.user_id == user_id)
+            .order_by(UserConsentModel.granted_at.desc())
+        )
+        return list(res.scalars().all())
 

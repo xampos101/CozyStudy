@@ -11,6 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.infrastructure.database.models.user import UserModel
+from cozystudy.app.infrastructure.security.data_encryption import DataEncryptionService
+from cozystudy.app.shared.exceptions import AppError
 
 
 class UserRepository:
@@ -23,6 +25,11 @@ class UserRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self._encryption: DataEncryptionService | None = None
+        try:
+            self._encryption = DataEncryptionService.from_settings()
+        except AppError:
+            self._encryption = None
 
     async def get_by_id(self, user_id: uuid.UUID) -> UserModel | None:
         """
@@ -87,11 +94,22 @@ class UserRepository:
         """
 
         now = datetime.utcnow()
+        email_encrypted: str | None = None
+        full_name_encrypted: str | None = None
+        is_personal_encrypted = False
+        if self._encryption is not None:
+            email_encrypted = self._encryption.encrypt_field(email, context="user:email", user_id=username)
+            if full_name:
+                full_name_encrypted = self._encryption.encrypt_field(full_name, context="user:full_name", user_id=username)
+            is_personal_encrypted = True
         user = UserModel(
             email=email,
+            email_encrypted=email_encrypted,
             username=username,
             password_hash=password_hash,
             full_name=full_name,
+            full_name_encrypted=full_name_encrypted,
+            is_personal_encrypted=is_personal_encrypted,
             created_at=now,
             updated_at=now,
         )

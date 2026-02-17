@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Login to CozyStudy!</title>
+  <link rel="icon" type="image/x-icon" href="cozyStudy/images/icon.ico" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="loginBox">
+    <div class="logo">
+      <img src="./images/logotop.png" alt="CozyStudy Logo" />
+    </div>
+    
+    <h1 class="welcomeText">Welcome to <span class="colourText">CozyStudy</span></h1>
+    <p class="subtitle">Sign in with your email and password</p>
+ 
+    <label for="email"><span class="colourText">Email</span></label>
+    <input id="email" class="loginCredentials" type="email" placeholder="youremail@example.com" />
+
+    <label for="password"><span class="colourText">Password</span></label>
+
+<div class="passwordWrapper">
+  <input id="password" class="loginCredentials" type="password" />
+  <span class="togglePassword" onclick="togglePassword()">
+  <img src="./images/CozyCloud_Eyes_Open.png" alt="Show password" />
+</span>
+</div>
+
+
+    <button type="submit">Log in</button>
+
+    <p>
+  Don't have an account?
+  <a href="register.html" class="registerLink">Register</a>
+</p>
+
+  </div>
+</body>
+
+<script>
+  function togglePassword() {
+  const input = document.getElementById("password");
+  const icon = document.querySelector(".togglePassword img");
+
+  if (input.type === "password") {
+    input.type = "text";
+    icon.src = "./images/CozyCloud_Eyes_Closed.png";
+  } else {
+    input.type = "password";
+    icon.src = "./images/CozyCloud_Eyes_Open.png";
+  }
+}
+
+</script>
+</body>
+</html>

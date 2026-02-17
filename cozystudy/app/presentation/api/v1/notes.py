@@ -17,7 +17,7 @@ from cozystudy.app.config import get_settings
 from cozystudy.app.infrastructure.database.base import SESSIONMAKER, get_session
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
-from cozystudy.app.infrastructure.security.sanitizer import sanitize_html
+from cozystudy.app.infrastructure.security.input_sanitizer import InputSanitizer
 from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
 from cozystudy.app.presentation.schemas.note import NoteAttachmentPublic, NoteCreateRequest, NotePublic, NotesListResponse
 from cozystudy.app.shared.exceptions import NotFoundError, ValidationError
@@ -95,7 +95,9 @@ async def create_note(
 
     content = req.content
     if req.content_type.lower() == "html":
-        content = sanitize_html(content)
+        content = InputSanitizer.sanitize_html(content)
+    else:
+        content = InputSanitizer.sanitize_markdown(content)
 
     note = await NoteRepository(session).create(
         user_id=current_user.id,
@@ -153,6 +155,32 @@ async def upload_attachment(
         asyncio.create_task(_index_pdf_background(attachment.id, stored.absolute_path))
     
     return NoteAttachmentPublic.model_validate(attachment)
+
+
+@router.delete("/{note_id}")
+async def delete_note(
+    note_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> dict[str, str]:
+    """
+    Delete a note owned by the current user.
+
+    Args:
+        note_id: Note UUID.
+        session: DB session.
+        current_user: Current user.
+
+    Returns:
+        dict[str, str]: Deletion status.
+    """
+    repo = NoteRepository(session)
+    note = await repo.get_by_id(note_id)
+    if note is None or note.user_id != current_user.id:
+        raise NotFoundError(code="note_not_found", message="Note not found.", http_status=404)
+    await repo.delete(note)
+    await session.commit()
+    return {"status": "deleted"}
 
 
 async def _index_pdf_background(attachment_id: UUID, pdf_path: str) -> None:

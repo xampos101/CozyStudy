@@ -77,6 +77,12 @@ class OpenAICompatibleClient:
             r = await client.post(url, json=payload, headers=headers)
 
         if r.status_code != 200:
+            if r.status_code == 429:
+                raise AppError(
+                    code="llm_rate_limited",
+                    message="AI provider rate limit reached. Please try again in a minute.",
+                    http_status=429,
+                )
             raise AppError(code="llm_request_failed", message="LLM request failed.", http_status=502)
 
         body: dict[str, Any] = r.json()

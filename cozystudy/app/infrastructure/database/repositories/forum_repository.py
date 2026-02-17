@@ -19,6 +19,8 @@ from cozystudy.app.infrastructure.database.models.forum_post import (
     ForumPostLikeModel,
     ForumPostModel,
 )
+from cozystudy.app.infrastructure.security.data_encryption import DataEncryptionService
+from cozystudy.app.shared.exceptions import AppError
 
 
 class ForumRepository:
@@ -31,6 +33,11 @@ class ForumRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self._encryption: DataEncryptionService | None = None
+        try:
+            self._encryption = DataEncryptionService.from_settings()
+        except AppError:
+            self._encryption = None
 
     # ------------------------------------------------------------------
     # Posts
@@ -134,6 +141,12 @@ class ForumRepository:
             author_id=author_id,
             title=title,
             content=content,
+            content_encrypted=(
+                self._encryption.encrypt_field(content, context="forum_post:content", user_id=str(author_id))
+                if self._encryption is not None and content
+                else None
+            ),
+            is_encrypted=self._encryption is not None and content is not None,
             note_id=note_id,
             excerpt=excerpt,
             category=category,
@@ -280,6 +293,12 @@ class ForumRepository:
             parent_comment_id=parent_comment_id,
             author_id=author_id,
             content=content,
+            content_encrypted=(
+                self._encryption.encrypt_field(content, context="forum_comment:content", user_id=str(author_id))
+                if self._encryption is not None
+                else None
+            ),
+            is_encrypted=self._encryption is not None,
             created_at=now,
             updated_at=now,
         )
@@ -287,19 +306,30 @@ class ForumRepository:
         await self._session.flush()
         return comment
 
-    async def get_comment_by_id(self, comment_id: uuid.UUID) -> ForumPostCommentModel | None:
+    async def get_comment_by_id(
+        self,
+        comment_id: uuid.UUID,
+        *,
+        load_author: bool = False,
+        load_attachments: bool = False,
+    ) -> ForumPostCommentModel | None:
         """
         Fetch a forum comment by id.
 
         Args:
             comment_id: Comment UUID.
+            load_author: Whether to eager load author relation.
+            load_attachments: Whether to eager load attachments relation.
 
         Returns:
             ForumPostCommentModel | None: Comment if found.
         """
-        res = await self._session.execute(
-            select(ForumPostCommentModel).where(ForumPostCommentModel.id == comment_id)
-        )
+        stmt = select(ForumPostCommentModel).where(ForumPostCommentModel.id == comment_id)
+        if load_author:
+            stmt = stmt.options(selectinload(ForumPostCommentModel.author))
+        if load_attachments:
+            stmt = stmt.options(selectinload(ForumPostCommentModel.attachments))
+        res = await self._session.execute(stmt)
         return res.scalar_one_or_none()
 
     async def delete_comment(self, comment: ForumPostCommentModel) -> None:

@@ -1,0 +1,294 @@
+* {
+  box-sizing: border-box; 
+}
+@import url('https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;600;700&display=swap');
+
+html, body {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  display: flex;
+  justify-content: center; 
+  align-items: center;     
+  min-height: 100vh;
+  background:
+    linear-gradient(rgba(129,52,5,0.4), rgba(129,52,5,0.4)),
+    url("./images/loginPageImg.jpg");
+  background-size: cover;
+  background-position: center;
+  font-family: "Chivo Mono", monospace;
+}
+
+.colourText {
+  color: #813405;
+}
+
+#loginBox {
+  width: 720px;
+  height: 620px;
+  border-radius: 28px;
+  background-color: #f2f2f2;
+  padding: 40px 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-shadow: 0 30px 60px rgba(0,0,0,0.35);
+}
+
+.logo {
+  width: 140px;  
+  height: 140px;
+  background-color: #813405;
+  border-radius: 50%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: -90px;
+  margin-bottom: 25px;
+  box-shadow: 0 15px 25px rgba(0,0,0,0.35);
+}
+
+.logo img {
+  width: 75%;
+}
+
+h1 {
+  font-size: 34px;
+  margin-bottom: 5px;
+}
+
+.subtitle {
+  font-size: 18px;
+  color: #444;
+  margin-bottom: 40px;
+}
+
+label {
+  width: 100%;
+  max-width: 520px;
+  color: #813405;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.loginCredentials {
+  width: 100%;
+  max-width: 520px;
+  height: 46px;
+  border-radius: 25px;
+  border: 1.5px solid #b36a3c;
+  padding: 0 48px 0 18px; 
+  font-size: 15px;
+  margin-bottom: 18px;
+  background: transparent;
+  outline: none;
+}
+
+.loginCredentials:focus {
+  border-color: #813405;
+  box-shadow: 0 0 6px rgba(129,52,5,0.6);
+}
+
+button {
+  width: 100%;
+  max-width: 520px;
+  height: 50px;
+  border-radius: 25px;
+  border: none;
+  background-color: #813405;
+  color: white;
+  font-size: 18px;
+  font-weight: 600;
+  margin-top: 25px;
+  cursor: pointer;
+  box-shadow: 0 10px 18px rgba(0,0,0,0.3);
+}
+
+button:hover {
+  opacity: 0.9;
+}
+
+.passwordWrapper {
+  position: relative;
+  width: 100%;
+  max-width: 520px;
+}
+
+.passwordWrapper input {
+  padding-right: 48px; 
+}
+
+.togglePassword {
+  position: absolute;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  cursor: pointer;
+  font-size: 18px;
+  user-select: none;
+  opacity: 0.6;
+}
+
+.togglePassword:hover {
+  opacity: 1;
+}
+
+.registerLink {
+  color: #813405;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.registerLink:hover {
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+
+
+
+
+
+/* ===== SPLIT REGISTER LAYOUT ===== */
+
+.splitLayout {
+  display: flex;
+  height: 100vh;
+  font-family: "Chivo Mono", monospace;
+}
+
+/* LEFT IMAGE SIDE */
+.leftSide {
+  flex: 1.2;
+  background:
+    linear-gradient(rgba(129,52,5,0.5), rgba(129,52,5,0.5)),
+    url("./images/loginPageImg.jpg");
+  background-size: cover;
+  background-position: center;
+  position: relative;
+  padding: 60px;
+  display: flex;
+  align-items: center;
+}
+
+
+.leftText {
+  color: white;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.35;
+  max-width: 420px;
+  text-transform: lowercase;
+  letter-spacing: 1px;
+}
+
+
+/* RIGHT FORM SIDE */
+.rightSide {
+  flex: 1;
+  background-color: transparent;
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+
+/* REGISTER BOX */
+.registerBox {
+  width: 100%;
+  max-width: 520px;
+  height: 100vh;
+
+  background-color: #fdfdfd;
+  border-radius: 30px 0 0 30px;
+  box-shadow: -12px 0 30px rgba(0, 0, 0, 0.15);
+
+  padding: 60px 50px;
+
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+
+.registerBox h1 {
+  font-size: 36px;
+  font-weight: 700;
+  margin-bottom: 40px;
+}
+
+
+
+/* INPUTS */
+.registerBox input,
+.registerBox select {
+  width: 100%;
+  height: 50px;
+  border-radius: 25px;
+  border: 1.5px solid #b36a3c;
+  padding: 0 20px;
+  font-size: 15px;
+  margin-bottom: 18px;
+  outline: none;
+  background-color: transparent;
+  font-family: "Chivo Mono", monospace;
+  cursor: pointer;
+}
+
+.registerBox select:hover {
+  border-color: #813405;
+}
+
+
+
+
+
+.registerBox input:focus,
+.registerBox select:focus {
+  border-color: #813405;
+  box-shadow: 0 0 6px rgba(129,52,5,0.5);
+  outline: none;
+}
+
+/* DOB ROW */
+.dob {
+  display: flex;
+  gap: 12px;
+}
+
+.dob select {
+  flex: 1;
+}
+
+/* BUTTON */
+.registerBox button {
+  width: 100%;
+  height: 54px;
+  border-radius: 27px;
+  border: none;
+  background-color: #813405;
+  color: white;
+  font-size: 18px;
+  font-weight: 600;
+  margin-top: 25px;
+  cursor: pointer;
+  box-shadow: 0 12px 22px rgba(0,0,0,0.25);
+}
+
+
+.registerBox button:hover {
+  opacity: 0.9;
+}
+
+.togglePassword img {
+  width: 22px;
+  height: 22px;
+  opacity: 0.6;
+}
+
+.togglePassword img:hover {
+  opacity: 1;
+}
+

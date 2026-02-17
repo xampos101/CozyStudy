@@ -12,6 +12,8 @@ from sqlalchemy.orm import selectinload
 
 from cozystudy.app.infrastructure.database.models.room_chat import RoomChatMessageModel
 from cozystudy.app.infrastructure.database.models.user import UserModel
+from cozystudy.app.infrastructure.security.data_encryption import DataEncryptionService
+from cozystudy.app.shared.exceptions import AppError
 
 
 class RoomChatRepository:
@@ -19,6 +21,11 @@ class RoomChatRepository:
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+        self._encryption: DataEncryptionService | None = None
+        try:
+            self._encryption = DataEncryptionService.from_settings()
+        except AppError:
+            self._encryption = None
 
     async def create_message(
         self,
@@ -31,6 +38,12 @@ class RoomChatRepository:
             room_id=room_id,
             user_id=user_id,
             content=content,
+            content_encrypted=(
+                self._encryption.encrypt_field(content, context="room_chat:content", user_id=str(user_id))
+                if self._encryption is not None
+                else None
+            ),
+            is_encrypted=self._encryption is not None,
         )
         self._session.add(msg)
         await self._session.flush()
