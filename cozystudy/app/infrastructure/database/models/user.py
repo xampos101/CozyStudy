@@ -30,6 +30,7 @@ class UserModel(Base):
     full_name_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_personal_encrypted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     avatar_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bio: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())

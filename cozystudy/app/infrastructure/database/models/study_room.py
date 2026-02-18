@@ -33,6 +33,7 @@ class StudyRoomModel(Base):
     session_duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="25")
     break_duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
     background_image_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

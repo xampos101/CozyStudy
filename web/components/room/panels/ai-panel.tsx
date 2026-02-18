@@ -6,13 +6,14 @@ import Image from "next/image";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Loader2, ExternalLink, Sparkles, Upload, Mic, FileStack, ListChecks, Headphones, BookOpen, MessageCircle, Library, Download, Play, Trash2 } from "lucide-react";
+import { Loader2, ExternalLink, Sparkles, Upload, Mic, FileStack, ListChecks, Headphones, BookOpen, MessageCircle, Library, Download, Play, Trash2, ChevronDown, ChevronRight } from "lucide-react";
 import { useIsDemoMode } from "@/lib/demo-context";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
 import {
+  generatePodcastAudio,
   generateRoomAIArtifact,
   generateRoomAudioOverview,
-  generatePodcastAudio,
+  saveRoomAIPodcast,
   deleteRoomAIArtifact,
   getRoomAIArtifact,
   listRoomAIArtifacts,
@@ -51,9 +52,10 @@ interface RoomAIMessage {
   role: "user" | "assistant";
   content: string;
   citations?: RoomAICitation[];
+  source?: "notebooklm" | "room_sources" | null;
 }
 
-type LibraryFilter = "all" | "audio_overview" | "flashcards" | "quiz" | "study-guide";
+type LibraryFilter = "all" | "audio_overview" | "podcast" | "flashcards" | "quiz" | "study-guide";
 
 function renderMessageContent(content: string): React.ReactNode {
   const imageMatch = POLLINATIONS_MD_RE.exec(content.trim());
@@ -83,6 +85,7 @@ export function AIPanel({
   const [sources, setSources] = useState<RoomKnowledgeSource[]>([]);
   const [artifacts, setArtifacts] = useState<RoomAIArtifact[]>([]);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
+  const [libraryCollapsed, setLibraryCollapsed] = useState(false);
   const [expandedArtifactIds, setExpandedArtifactIds] = useState<Record<string, boolean>>({});
   const [uploading, setUploading] = useState(false);
   const [artifactLoading, setArtifactLoading] = useState<null | "study-guide" | "flashcards" | "quiz" | "audio" | "podcast">(null);
@@ -115,6 +118,7 @@ export function AIPanel({
       }
       const answer = payload.answer;
       const citations = payload.citations;
+      const source = payload.source as "notebooklm" | "room_sources" | undefined;
       if (typeof answer !== "string") continue;
       setMessages((prev) => [
         ...prev,
@@ -123,6 +127,7 @@ export function AIPanel({
           role: "assistant",
           content: answer,
           citations: Array.isArray(citations) ? (citations as RoomAICitation[]) : [],
+          source,
         },
       ]);
     }
@@ -157,6 +162,7 @@ export function AIPanel({
           thread_id: res.thread_id,
           scope: "shared",
           local_echo_id: localEchoId,
+          source: res.source ?? undefined,
         });
       }
       setMessages((prev) => [
@@ -166,16 +172,32 @@ export function AIPanel({
           role: "assistant",
           content: res.answer,
           citations: res.citations,
+          source: res.source ?? undefined,
         },
       ]);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Failed to get response";
       if (message.includes("Authentication required")) {
         setError("Session expired or you are not logged in. Please log in again.");
+        setMessages((prev) => prev.slice(0, -1));
       } else {
         setError(message);
+        // Show 503 / LlamaNotebook unavailable in chat so the user sees it in the thread
+        const isUnavailable = message.includes("unavailable") || message.includes("503");
+        if (isUnavailable) {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `assistant-${Date.now()}`,
+              role: "assistant",
+              content: message,
+              citations: undefined,
+            },
+          ]);
+        } else {
+          setMessages((prev) => prev.slice(0, -1));
+        }
       }
-      setMessages((prev) => prev.slice(0, -1));
     } finally {
       setLoading(false);
     }
@@ -259,19 +281,26 @@ export function AIPanel({
         question: prompt.trim(),
         scope,
         thread_id: threadId,
+        audio_style: "podcast",
       });
-      setArtifacts((prev) => [overview, ...prev]);
       const script = overview.content_markdown?.trim() ?? "";
       if (!script) {
         setError("No script generated. Try a different topic.");
         return;
       }
       setPodcastStep("audio");
-      const blob = await generatePodcastAudio(script);
-      const url = URL.createObjectURL(blob);
-      const player = new Audio(url);
-      player.onended = () => URL.revokeObjectURL(url);
-      await player.play();
+      const podcastArtifact = await saveRoomAIPodcast({
+        room_id: roomId,
+        script,
+        title: `Podcast - ${prompt.trim().slice(0, 50)}`,
+      });
+      setArtifacts((prev) => [podcastArtifact, ...prev]);
+      const audioPath = podcastArtifact.audio_file_path?.replace(/^\/+/, "");
+      if (audioPath) {
+        const url = `${API_BASE}/uploads/${audioPath}`;
+        const player = new Audio(url);
+        await player.play();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate podcast");
     } finally {
@@ -348,6 +377,7 @@ export function AIPanel({
     flashcards: "Flashcards",
     quiz: "Quiz",
     audio_overview: "Audio overview",
+    podcast: "Podcast",
   };
 
   return (
@@ -376,6 +406,8 @@ export function AIPanel({
         </div>
       ) : (
         <>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="min-h-0 flex-1 overflow-y-auto">
           {/* Sources — NotebookLM-style */}
           <section className="mb-5" aria-labelledby="sources-heading">
             <h3 id="sources-heading" className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-rust-brown-600">
@@ -424,8 +456,8 @@ export function AIPanel({
             )}
           </section>
 
-          {/* Chat */}
-          <section className="mb-5 flex-1 min-h-0 flex flex-col" aria-labelledby="chat-heading">
+          {/* Chat — messages only; input is in sticky bottom bar */}
+          <section className="mb-5" aria-labelledby="chat-heading">
             <h3 id="chat-heading" className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-rust-brown-600">
               <MessageCircle className="size-3.5" aria-hidden />
               Chat
@@ -450,7 +482,8 @@ export function AIPanel({
                 Personal
               </Button>
             </div>
-            <ScrollArea className="mb-3 flex-1 min-h-[200px]">
+            <div className="mb-3 min-h-[120px]">
+              <ScrollArea className="max-h-[280px]">
               {messages.length === 0 ? (
                 <div className="py-6 text-center text-sm text-muted-foreground leading-relaxed">
                   Ask anything from your sources. Answers include citations.
@@ -467,6 +500,11 @@ export function AIPanel({
                           </div>
                         )}
                         <div className={`max-w-[85%] rounded-xl px-3 py-2 text-sm leading-relaxed ${isUser ? "bg-rust-brown-700 text-white" : "bg-muted text-foreground"}`}>
+                          {msg.role === "assistant" && msg.source === "room_sources" && (
+                            <p className="mb-2 text-xs font-medium text-muted-foreground">
+                              Απάντηση από τις πηγές του room (LlamaNotebook μη διαθέσιμο).
+                            </p>
+                          )}
                           {renderMessageContent(msg.content)}
                           {msg.role === "assistant" && msg.citations && msg.citations.length > 0 && (
                             <details className="mt-2">
@@ -504,23 +542,11 @@ export function AIPanel({
                   )}
                 </div>
               )}
-            </ScrollArea>
-            <form onSubmit={handleSubmit} className="flex gap-2">
-              <Input
-                placeholder="Ask from your sources..."
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                className="rounded-xl flex-1"
-                disabled={loading}
-                aria-label="Message"
-              />
-              <Button type="submit" disabled={loading || !prompt.trim()} size="sm" className="rounded-xl shrink-0" aria-label="Send">
-                {loading ? <Loader2 className="size-4 animate-spin" /> : "Send"}
-              </Button>
-            </form>
+              </ScrollArea>
+            </div>
           </section>
 
-          {error && (
+              {error && (
             <div className="mb-2 flex flex-col gap-2" role="alert">
               <p className="text-sm text-destructive">{error}</p>
               {(error.includes("Session expired") || error.includes("Authentication required")) && (
@@ -608,16 +634,35 @@ export function AIPanel({
             )}
           </section>
 
-          {/* Your library */}
-          <section className="mb-5 min-h-0" aria-labelledby="library-heading">
-            <h3 id="library-heading" className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-rust-brown-600">
-              <Library className="size-3.5" aria-hidden />
-              Your library
-            </h3>
+          {/* Your library — collapsible to save space */}
+          <section className="mt-4 mb-5 min-h-0" aria-labelledby="library-heading">
+            <button
+              type="button"
+              id="library-heading"
+              onClick={() => setLibraryCollapsed((c) => !c)}
+              className="mb-2 flex w-full items-center justify-between gap-2 text-left text-sm font-semibold uppercase tracking-wide text-rust-brown-600 hover:text-rust-brown-800"
+              aria-expanded={!libraryCollapsed}
+            >
+              <span className="flex items-center gap-2">
+                <Library className="size-3.5" aria-hidden />
+                Your library
+                {!libraryCollapsed && filteredArtifacts.length > 0 && (
+                  <span className="normal-case font-normal text-muted-foreground">({filteredArtifacts.length})</span>
+                )}
+              </span>
+              {libraryCollapsed ? (
+                <ChevronRight className="size-4 shrink-0" aria-hidden />
+              ) : (
+                <ChevronDown className="size-4 shrink-0" aria-hidden />
+              )}
+            </button>
+            {!libraryCollapsed && (
+            <>
             <div className="mb-2 flex flex-wrap gap-1.5">
               {([
                 ["all", "All"],
                 ["audio_overview", "Audio"],
+                ["podcast", "Podcast"],
                 ["flashcards", "Flashcards"],
                 ["quiz", "Quiz"],
                 ["study-guide", "Study guide"],
@@ -699,11 +744,14 @@ export function AIPanel({
                         </>
                       }
                     >
-                      {a.artifact_type === "audio_overview" && audioSrc ? (
+                      {(a.artifact_type === "audio_overview" || a.artifact_type === "podcast") && audioSrc ? (
                         <AudioArtifactPlayer artifactId={a.id} src={audioSrc} script={a.content_markdown} />
                       ) : null}
                       {a.artifact_type === "flashcards" ? (
-                        <FlashcardsViewer flashcards={flashcards} />
+                        <FlashcardsViewer
+                          flashcards={flashcards}
+                          rawMarkdown={flashcards.length === 0 ? a.content_markdown ?? null : undefined}
+                        />
                       ) : null}
                       {a.artifact_type === "quiz" && a.content_markdown ? (
                         <QuizViewer markdown={a.content_markdown} />
@@ -712,6 +760,7 @@ export function AIPanel({
                         <StudyGuideViewer markdown={a.content_markdown} />
                       ) : null}
                       {a.artifact_type !== "audio_overview" &&
+                      a.artifact_type !== "podcast" &&
                       a.artifact_type !== "flashcards" &&
                       a.artifact_type !== "quiz" &&
                       a.artifact_type !== "study-guide" ? (
@@ -722,7 +771,26 @@ export function AIPanel({
                 })}
               </div>
             )}
+            </>
+            )}
           </section>
+            </div>
+            <div className="shrink-0 border-t border-rust-brown-200 bg-soft-peach-50/80 pt-3">
+              <form onSubmit={handleSubmit} className="flex gap-2">
+                <Input
+                  placeholder="Ask from your sources..."
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  className="rounded-xl flex-1"
+                  disabled={loading}
+                  aria-label="Message"
+                />
+                <Button type="submit" disabled={loading || !prompt.trim()} size="sm" className="rounded-xl shrink-0" aria-label="Send">
+                  {loading ? <Loader2 className="size-4 animate-spin" /> : "Send"}
+                </Button>
+              </form>
+            </div>
+          </div>
         </>
       )}
     </div>

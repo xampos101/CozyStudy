@@ -35,11 +35,18 @@ export function parseQuiz(markdown: string): QuizItem[] {
     const isQuestion =
       /^\d+[\.\)]\s+/.test(trimmed) ||
       /^question\s*\d*[\.\)]?\s*:/i.test(trimmed) ||
-      /^q\s*\d*[\.\)]?\s*[:\s]/i.test(trimmed);
+      /^q\s*\d*[\.\)]?\s*[:\s]/i.test(trimmed) ||
+      /^ερώτηση\s*\d*[\.\)]?\s*:/i.test(trimmed);
     const isAnswer =
+      /^answer\s*\d*[\.\)]?\s*:/i.test(trimmed) ||
       /^answer\s*[\.\)]?\s*:/i.test(trimmed) ||
-      /^\*\*answer\*\*/i.test(trimmed) ||
-      /^a\s*[\.\)]?\s*[:\s]/i.test(trimmed);
+      /^\*\*answer\*\*:\s*/i.test(trimmed) ||
+      /^\*\*answer\*\*\s*:?\s*/i.test(trimmed) ||
+      /^\*\*απάντηση\*\*:\s*/i.test(trimmed) ||
+      /^\*\*απάντηση\*\*\s*:?\s*/i.test(trimmed) ||
+      /^a\s*[\.\)]?\s*[:\s]/i.test(trimmed) ||
+      /^απάντηση\s*\d*[\.\)]?\s*:/i.test(trimmed) ||
+      /^απάντηση\s*[\.\)]?\s*:/i.test(trimmed);
 
     if (isQuestion) {
       inAnswer = false;
@@ -48,15 +55,22 @@ export function parseQuiz(markdown: string): QuizItem[] {
         .replace(/^\d+[\.\)]\s+/, "")
         .replace(/^question\s*\d*[\.\)]?\s*:\s*/i, "")
         .replace(/^q\s*\d*[\.\)]?\s*[:\s]*/i, "")
+        .replace(/^ερώτηση\s*\d*[\.\)]?\s*:\s*/i, "")
         .trim();
       continue;
     }
     if (isAnswer && items.length > 0) {
       inAnswer = true;
       const answer = trimmed
+        .replace(/^answer\s*\d*[\.\)]?\s*:\s*/i, "")
         .replace(/^answer\s*[\.\)]?\s*:\s*/i, "")
-        .replace(/^\*\*answer\*\*\s*/i, "")
+        .replace(/^\*\*answer\*\*:\s*/i, "")
+        .replace(/^\*\*answer\*\*\s*:?\s*/i, "")
+        .replace(/^\*\*απάντηση\*\*:\s*/i, "")
+        .replace(/^\*\*απάντηση\*\*\s*:?\s*/i, "")
         .replace(/^a\s*[\.\)]?\s*[:\s]*/i, "")
+        .replace(/^απάντηση\s*\d*[\.\)]?\s*:\s*/i, "")
+        .replace(/^απάντηση\s*[\.\)]?\s*:\s*/i, "")
         .trim();
       items[items.length - 1].answer = answer;
       currentQuestion = null;
@@ -82,7 +96,8 @@ export function QuizViewer({ markdown }: Readonly<QuizViewerProps>) {
 
   if (items.length === 0) {
     return (
-      <div className="max-h-52 overflow-auto rounded-md bg-rust-brown-50 p-2 text-xs text-rust-brown-950">
+      <div className="max-h-72 overflow-auto rounded-lg border border-rust-brown-200 bg-rust-brown-50 p-3 text-sm text-rust-brown-950 leading-relaxed">
+        <p className="mb-2 text-xs font-medium text-rust-brown-600">Quiz content (unparsed):</p>
         <MarkdownContent content={markdown} />
       </div>
     );

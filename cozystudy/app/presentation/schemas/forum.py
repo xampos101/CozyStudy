@@ -10,6 +10,35 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+class ForumCommunityCreateRequest(BaseModel):
+    """Create forum community payload."""
+
+    name: str = Field(min_length=1, max_length=100)
+    slug: str = Field(min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=2000)
+
+
+class ForumCommunityPublic(BaseModel):
+    """Forum community payload."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    slug: str
+    description: str | None = None
+    owner_id: UUID
+    created_at: datetime
+    updated_at: datetime
+    owner: "ForumPostAuthor | None" = None
+
+
+class ForumCommunityListResponse(BaseModel):
+    """Forum communities list response."""
+
+    items: list[ForumCommunityPublic]
+
+
 class ForumPostCreateRequest(BaseModel):
     """
     Create forum post payload.
@@ -21,6 +50,7 @@ class ForumPostCreateRequest(BaseModel):
     content: str | None = Field(default=None, max_length=1_000_000)
     excerpt: str | None = Field(default=None, max_length=2000)
     category: str = Field(default="general", max_length=50)
+    community_id: UUID | None = None
 
     @model_validator(mode="after")
     def check_content_or_note(self) -> "ForumPostCreateRequest":
@@ -28,6 +58,12 @@ class ForumPostCreateRequest(BaseModel):
         if not self.note_id and not self.content:
             raise ValueError("Either note_id or content must be provided.")
         return self
+
+
+class ForumVoteRequest(BaseModel):
+    """Vote payload (upvote=1, downvote=-1, remove=0)."""
+
+    value: int = Field(ge=-1, le=1)
 
 
 class ForumPostAuthor(BaseModel):
@@ -63,11 +99,11 @@ class ForumPostCommentPublic(BaseModel):
     parent_comment_id: UUID | None = None
     author_id: UUID
     content: str
-    like_count: int
+    score: int = 0
+    user_vote: int = 0  # 1, -1, or 0
     created_at: datetime
     updated_at: datetime
     author: ForumPostAuthor | None = None
-    liked_by_user: bool = False
     attachments: list["ForumPostCommentAttachmentPublic"] = []
 
 
@@ -106,13 +142,15 @@ class ForumPostPublic(BaseModel):
     content: str | None = None
     excerpt: str | None
     category: str
+    community_id: UUID | None = None
+    community: ForumCommunityPublic | None = None
     view_count: int
-    like_count: int
+    score: int = 0
+    user_vote: int = 0  # 1, -1, or 0
     comment_count: int = 0
     created_at: datetime
     updated_at: datetime
     author: ForumPostAuthor | None = None
-    liked_by_user: bool = False
     attachments: list[ForumPostAttachmentPublic] = []
     comments: list[ForumPostCommentPublic] = []
 

@@ -13,12 +13,14 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { uploadRoomBackground } from "@/lib/api";
 
 const WORK_SECONDS = 25 * 60;
 const BREAK_SECONDS = 5 * 60;
 const LONG_BREAK_SECONDS = 10 * 60;
 const DEFAULT_TIMER_NUMBER_COLOR = "#111111";
 const TIMER_NUMBER_COLOR_STORAGE_KEY = "cozystudy.timer.numberColor";
+const PERSONAL_BACKGROUND_STORAGE_KEY = "cozystudy.personal.backgroundImageUrl";
 
 function formatTime(seconds: number) {
   const m = Math.floor(seconds / 60);
@@ -56,6 +58,11 @@ interface PomodoroTimerProps {
     started_at: string;
     session_type: SessionMode;
   }) => void;
+  onPomodoroComplete?: (payload: {
+    duration_minutes: number;
+    started_at: string;
+    session_type: "pomodoro";
+  }) => void | Promise<void>;
   onPomodoroReset?: () => void;
   onPomodoroPause?: () => void;
   syncedPomodoro?: SyncedPomodoro | null;
@@ -65,11 +72,19 @@ interface PomodoroTimerProps {
   breakSeconds?: number;
   longBreakSeconds?: number;
   canEditSettings?: boolean;
+  /** When true, the settings gear is shown (e.g. for all room members). When false, only those with canEditSettings see it. */
+  showSettingsButton?: boolean;
   onSaveSettings?: (
     settings: TimerSettingsPayload
   ) => Promise<void> | void;
   onPhaseChange?: (phase: "work" | "break") => void;
   isFocusFullscreen?: boolean;
+  /** Room ID and owner flag for room-level background (owner only). */
+  roomId?: string;
+  isOwner?: boolean;
+  onRoomUpdated?: () => void | Promise<void>;
+  /** Called when personal background is set or cleared so the room can re-render. */
+  onPersonalBackgroundChange?: (dataUrl: string | null) => void;
 }
 
 const FOCUS_TIMER_STYLES = {
@@ -116,6 +131,7 @@ const DEFAULT_TIMER_STYLES = {
 
 export function PomodoroTimer({
   onPomodoroStart,
+  onPomodoroComplete,
   onPomodoroReset,
   onPomodoroPause,
   syncedPomodoro,
@@ -125,17 +141,25 @@ export function PomodoroTimer({
   breakSeconds = BREAK_SECONDS,
   longBreakSeconds = LONG_BREAK_SECONDS,
   canEditSettings = false,
+  showSettingsButton = true,
   onSaveSettings,
   onPhaseChange,
   isFocusFullscreen = false,
+  roomId,
+  isOwner,
+  onRoomUpdated,
+  onPersonalBackgroundChange,
 }: PomodoroTimerProps = {}) {
   const [mode, setMode] = useState<SessionMode>("pomodoro");
   const [secondsRemaining, setSecondsRemaining] = useState(workSeconds);
   const [isRunning, setIsRunning] = useState(false);
   const [hasStartedCurrentSession, setHasStartedCurrentSession] = useState(false);
+  const [currentSessionStartedAt, setCurrentSessionStartedAt] = useState<string | null>(null);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [roomBackgroundUploading, setRoomBackgroundUploading] = useState(false);
+  const [roomBackgroundError, setRoomBackgroundError] = useState<string | null>(null);
   const [draftPomodoroMinutes, setDraftPomodoroMinutes] = useState(
     Math.max(1, Math.round(workSeconds / 60))
   );
@@ -148,6 +172,7 @@ export function PomodoroTimer({
   const [timerNumberColor, setTimerNumberColor] = useState(DEFAULT_TIMER_NUMBER_COLOR);
   const [draftTimerNumberColor, setDraftTimerNumberColor] = useState(DEFAULT_TIMER_NUMBER_COLOR);
   const lastSyncedRef = useRef<string | null>(null);
+  const lastCompletedStartedAtRef = useRef<string | null>(null);
   const [customDurations, setCustomDurations] = useState({
     pomodoro: workSeconds,
     short_break: breakSeconds,
@@ -220,6 +245,7 @@ export function PomodoroTimer({
         setSecondsRemaining(modeToSeconds.pomodoro);
         lastSyncedRef.current = null;
         setHasStartedCurrentSession(false);
+        setCurrentSessionStartedAt(null);
       });
     }
   }, [pomodoroResetSignal, modeToSeconds.pomodoro]);
@@ -253,6 +279,7 @@ export function PomodoroTimer({
       setSecondsRemaining(remaining);
       setIsRunning(remaining > 0);
       setHasStartedCurrentSession(remaining > 0);
+      setCurrentSessionStartedAt(remaining > 0 ? syncedPomodoro.started_at : null);
     });
   }, [syncedPomodoro, modeToSeconds]);
 
@@ -262,6 +289,7 @@ export function PomodoroTimer({
     setSecondsRemaining(modeToSeconds.pomodoro);
     lastSyncedRef.current = null;
     setHasStartedCurrentSession(false);
+    setCurrentSessionStartedAt(null);
     onPomodoroReset?.();
   }, [modeToSeconds.pomodoro, onPomodoroReset]);
 
@@ -272,6 +300,7 @@ export function PomodoroTimer({
       setSecondsRemaining(modeToSeconds[nextMode]);
       lastSyncedRef.current = null;
       setHasStartedCurrentSession(false);
+      setCurrentSessionStartedAt(null);
       onPomodoroPause?.();
     },
     [modeToSeconds, onPomodoroPause]
@@ -285,19 +314,51 @@ export function PomodoroTimer({
 
   useEffect(() => {
     if (secondsRemaining > 0) return;
+    if (mode === "pomodoro" && hasStartedCurrentSession && currentSessionStartedAt) {
+      if (lastCompletedStartedAtRef.current !== currentSessionStartedAt) {
+        lastCompletedStartedAtRef.current = currentSessionStartedAt;
+        const duration = Math.max(1, Math.round(modeToSeconds.pomodoro / 60));
+        const completionResult = onPomodoroComplete?.({
+          duration_minutes: duration,
+          started_at: currentSessionStartedAt,
+          session_type: "pomodoro",
+        });
+        if (completionResult && typeof completionResult === "object" && "catch" in completionResult) {
+          completionResult.catch(() => undefined);
+        }
+      }
+    }
     queueMicrotask(() => {
       setIsRunning(false);
       const nextMode: SessionMode = mode === "pomodoro" ? "short_break" : "pomodoro";
       setMode(nextMode);
       setSecondsRemaining(modeToSeconds[nextMode]);
+      setHasStartedCurrentSession(false);
+      setCurrentSessionStartedAt(null);
     });
-  }, [secondsRemaining, mode, modeToSeconds]);
+  }, [
+    secondsRemaining,
+    mode,
+    modeToSeconds,
+    hasStartedCurrentSession,
+    currentSessionStartedAt,
+    onPomodoroComplete,
+  ]);
 
   useEffect(() => {
     onPhaseChange?.(phase);
   }, [phase, onPhaseChange]);
 
   const applySettings = useCallback(async () => {
+    const nextColor = normalizeHexColor(draftTimerNumberColor) ?? DEFAULT_TIMER_NUMBER_COLOR;
+    setTimerNumberColor(nextColor);
+    setDraftTimerNumberColor(nextColor);
+
+    if (!canEditSettings) {
+      setShowSettings(false);
+      return;
+    }
+
     const nextPomodoro = Math.min(
       180,
       Math.max(1, Number(draftPomodoroMinutes) || 25)
@@ -334,9 +395,6 @@ export function PomodoroTimer({
         shortBreakMinutes: nextShortBreak,
         longBreakMinutes: nextLongBreak,
       });
-      const nextColor = normalizeHexColor(draftTimerNumberColor) ?? DEFAULT_TIMER_NUMBER_COLOR;
-      setTimerNumberColor(nextColor);
-      setDraftTimerNumberColor(nextColor);
       setShowSettings(false);
     } catch (error) {
       setSettingsError(
@@ -346,6 +404,7 @@ export function PomodoroTimer({
       setSettingsSaving(false);
     }
   }, [
+    canEditSettings,
     draftPomodoroMinutes,
     draftShortBreakMinutes,
     draftLongBreakMinutes,
@@ -372,6 +431,7 @@ export function PomodoroTimer({
         session_type: sessionType,
       });
       setHasStartedCurrentSession(true);
+      setCurrentSessionStartedAt(resumedStartedAt);
     }
   }
 
@@ -460,7 +520,7 @@ export function PomodoroTimer({
           >
             <RotateCcw className="size-5" />
           </Button>
-          {canEditSettings && (
+          {showSettingsButton && (
             <Button
               type="button"
               variant="outline"
@@ -485,7 +545,9 @@ export function PomodoroTimer({
                 Pomodoro settings
               </DialogTitle>
               <DialogDescription className="text-rust-brown-800/80">
-                Customize timer durations for this room.
+                {canEditSettings
+                  ? "Customize timer durations for this room."
+                  : "View room timer. You can change your timer color and personal background."}
               </DialogDescription>
             </div>
           </DialogHeader>
@@ -500,12 +562,14 @@ export function PomodoroTimer({
                 min={1}
                 max={180}
                 value={draftPomodoroMinutes}
+                readOnly={!canEditSettings}
                 onChange={(event) =>
+                  canEditSettings &&
                   setDraftPomodoroMinutes(
                     Math.min(180, Math.max(1, Number(event.target.value) || 25))
                   )
                 }
-                className="mt-2 border-rust-brown-200 bg-white text-rust-brown-950"
+                className={`mt-2 border-rust-brown-200 text-rust-brown-950 ${canEditSettings ? "bg-white" : "cursor-default bg-rust-brown-100/60"}`}
               />
               <p className="mt-1 text-xs text-rust-brown-700/80">minutes</p>
             </div>
@@ -519,12 +583,14 @@ export function PomodoroTimer({
                 min={1}
                 max={60}
                 value={draftShortBreakMinutes}
+                readOnly={!canEditSettings}
                 onChange={(event) =>
+                  canEditSettings &&
                   setDraftShortBreakMinutes(
                     Math.min(60, Math.max(1, Number(event.target.value) || 5))
                   )
                 }
-                className="mt-2 border-rust-brown-200 bg-white text-rust-brown-950"
+                className={`mt-2 border-rust-brown-200 text-rust-brown-950 ${canEditSettings ? "bg-white" : "cursor-default bg-rust-brown-100/60"}`}
               />
               <p className="mt-1 text-xs text-rust-brown-700/80">minutes</p>
             </div>
@@ -538,12 +604,14 @@ export function PomodoroTimer({
                 min={1}
                 max={90}
                 value={draftLongBreakMinutes}
+                readOnly={!canEditSettings}
                 onChange={(event) =>
+                  canEditSettings &&
                   setDraftLongBreakMinutes(
                     Math.min(90, Math.max(1, Number(event.target.value) || 10))
                   )
                 }
-                className="mt-2 border-rust-brown-200 bg-white text-rust-brown-950"
+                className={`mt-2 border-rust-brown-200 text-rust-brown-950 ${canEditSettings ? "bg-white" : "cursor-default bg-rust-brown-100/60"}`}
               />
               <p className="mt-1 text-xs text-rust-brown-700/80">minutes</p>
             </div>
@@ -571,6 +639,90 @@ export function PomodoroTimer({
               Applies to your timer view only.
             </p>
           </div>
+          <div className="space-y-4 border-t border-rust-brown-200 pt-4">
+            <h4 className="text-sm font-semibold text-rust-brown-900">Background</h4>
+            {isOwner && roomId && (
+              <div>
+                <Label htmlFor="room-background-upload" className="text-rust-brown-900">
+                  Room background (everyone sees this)
+                </Label>
+                <Input
+                  id="room-background-upload"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  className="mt-2 border-rust-brown-200 bg-white"
+                  disabled={roomBackgroundUploading}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file || !roomId) return;
+                    setRoomBackgroundError(null);
+                    setRoomBackgroundUploading(true);
+                    try {
+                      await uploadRoomBackground(roomId, file);
+                      await onRoomUpdated?.();
+                    } catch (err) {
+                      setRoomBackgroundError(err instanceof Error ? err.message : "Upload failed");
+                    } finally {
+                      setRoomBackgroundUploading(false);
+                      e.target.value = "";
+                    }
+                  }}
+                />
+                <p className="mt-1 text-xs text-rust-brown-700/80">JPG, PNG, WEBP, or GIF.</p>
+                {roomBackgroundError && (
+                  <p className="mt-1 text-sm text-destructive">{roomBackgroundError}</p>
+                )}
+              </div>
+            )}
+            <div>
+              <Label htmlFor="personal-background-upload" className="text-rust-brown-900">
+                Personal background (only you)
+              </Label>
+              <Input
+                id="personal-background-upload"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="mt-2 border-rust-brown-200 bg-white"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const reader = new FileReader();
+                  reader.onload = () => {
+                    const dataUrl = typeof reader.result === "string" ? reader.result : null;
+                    if (dataUrl) {
+                      try {
+                        globalThis.localStorage?.setItem(PERSONAL_BACKGROUND_STORAGE_KEY, dataUrl);
+                        onPersonalBackgroundChange?.(dataUrl);
+                      } catch {
+                        // ignore quota or private mode
+                      }
+                    }
+                  };
+                  reader.readAsDataURL(file);
+                  e.target.value = "";
+                }}
+              />
+              <div className="mt-2 flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="rounded-lg"
+                  onClick={() => {
+                    try {
+                      globalThis.localStorage?.removeItem(PERSONAL_BACKGROUND_STORAGE_KEY);
+                      onPersonalBackgroundChange?.(null);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                >
+                  Clear personal background
+                </Button>
+              </div>
+              <p className="mt-1 text-xs text-rust-brown-700/80">Stored on this device only.</p>
+            </div>
+          </div>
           {settingsError && (
             <p className="text-sm text-destructive">{settingsError}</p>
           )}
@@ -580,14 +732,16 @@ export function PomodoroTimer({
               variant="outline"
               className="rounded-full border-rust-brown-300 bg-white text-rust-brown-900 hover:bg-rust-brown-100"
               onClick={() => {
-                setDraftPomodoroMinutes(25);
-                setDraftShortBreakMinutes(5);
-                setDraftLongBreakMinutes(10);
+                if (canEditSettings) {
+                  setDraftPomodoroMinutes(25);
+                  setDraftShortBreakMinutes(5);
+                  setDraftLongBreakMinutes(10);
+                }
                 setDraftTimerNumberColor(DEFAULT_TIMER_NUMBER_COLOR);
               }}
               disabled={settingsSaving}
             >
-              Reset all
+              {canEditSettings ? "Reset all" : "Reset color"}
             </Button>
             <div className="flex items-center gap-2">
               <Button

@@ -7,15 +7,21 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from cozystudy.app.infrastructure.database.models.study_room import RoomMemberModel, StudyRoomModel
+from cozystudy.app.infrastructure.database.models.user import UserModel
 
 # Eager load members + user for each member (avoids lazy load -> MissingGreenlet in async).
 _ROOM_LOAD_OPTIONS = (
     selectinload(StudyRoomModel.members).selectinload(RoomMemberModel.user),
+)
+# Load owner for discover/list when owner_username is needed.
+_ROOM_LOAD_OPTIONS_WITH_OWNER = (
+    selectinload(StudyRoomModel.members).selectinload(RoomMemberModel.user),
+    selectinload(StudyRoomModel.owner),
 )
 
 
@@ -73,6 +79,7 @@ class RoomRepository:
         study_duration_minutes: int = 25,
         break_duration_minutes: int = 5,
         background_image_url: str | None = None,
+        password_hash: str | None = None,
     ) -> StudyRoomModel:
         """
         Create a study room.
@@ -87,6 +94,7 @@ class RoomRepository:
             study_duration_minutes: Work session duration in minutes.
             break_duration_minutes: Break session duration in minutes.
             background_image_url: Optional custom room background image path.
+            password_hash: Optional bcrypt hash for private room join password.
 
         Returns:
             StudyRoomModel: Created room.
@@ -103,6 +111,7 @@ class RoomRepository:
             session_duration_minutes=study_duration_minutes,
             break_duration_minutes=break_duration_minutes,
             background_image_url=background_image_url,
+            password_hash=password_hash,
             created_at=now,
             updated_at=now,
         )
@@ -160,7 +169,7 @@ class RoomRepository:
 
         stmt = (
             select(StudyRoomModel)
-            .options(*_ROOM_LOAD_OPTIONS)
+            .options(*_ROOM_LOAD_OPTIONS_WITH_OWNER)
             .join(RoomMemberModel, RoomMemberModel.room_id == StudyRoomModel.id)
             .where(RoomMemberModel.user_id == user_id)
             .order_by(StudyRoomModel.updated_at.desc())
@@ -203,6 +212,55 @@ class RoomRepository:
             .order_by(StudyRoomModel.updated_at.desc())
             .limit(limit)
         )
+        res = await self._session.execute(stmt)
+        return list(res.scalars().all())
+
+    async def list_public_discover_filtered(
+        self,
+        exclude_user_id: uuid.UUID,
+        limit: int = 100,
+        search: str | None = None,
+        study_duration_minutes: int | None = None,
+        break_duration_minutes: int | None = None,
+        max_participants: int | None = None,
+    ) -> list[StudyRoomModel]:
+        """
+        List public rooms the user is NOT a member of, with optional filters.
+        Loads owner for owner_username. Used by active discover (min_online applied in API).
+
+        Args:
+            exclude_user_id: User to exclude (their rooms / rooms they're in).
+            limit: Max results.
+            search: Optional ILIKE on room name or owner username.
+            study_duration_minutes: Optional exact match.
+            break_duration_minutes: Optional exact match.
+            max_participants: Optional max cap (rooms where max_participants <= value).
+
+        Returns:
+            list[StudyRoomModel]: Public rooms with owner loaded.
+        """
+        subq = select(RoomMemberModel.room_id).where(RoomMemberModel.user_id == exclude_user_id)
+        stmt = (
+            select(StudyRoomModel)
+            .options(*_ROOM_LOAD_OPTIONS_WITH_OWNER)
+            .where(StudyRoomModel.is_public.is_(True))
+            .where(StudyRoomModel.id.not_in(subq))
+        )
+        if search and search.strip():
+            term = f"%{search.strip()}%"
+            stmt = stmt.join(StudyRoomModel.owner).where(
+                or_(
+                    StudyRoomModel.name.ilike(term),
+                    UserModel.username.ilike(term),
+                )
+            )
+        if study_duration_minutes is not None:
+            stmt = stmt.where(StudyRoomModel.session_duration_minutes == study_duration_minutes)
+        if break_duration_minutes is not None:
+            stmt = stmt.where(StudyRoomModel.break_duration_minutes == break_duration_minutes)
+        if max_participants is not None:
+            stmt = stmt.where(StudyRoomModel.max_participants <= max_participants)
+        stmt = stmt.order_by(StudyRoomModel.updated_at.desc()).limit(limit)
         res = await self._session.execute(stmt)
         return list(res.scalars().all())
 

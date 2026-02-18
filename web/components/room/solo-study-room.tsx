@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Crosshair, Maximize2, Minimize2 } from "lucide-react";
 import { useIsDemoMode, useDemo } from "@/lib/demo-context";
 import { useRoomWebSocket } from "@/lib/use-room-ws";
@@ -12,9 +12,18 @@ import { PomodoroTimer } from "./pomodoro-timer";
 import { RoomSidebar } from "./room-sidebar";
 import { ParticipantsPanel } from "./participants-panel";
 import { BreakVoicePanel } from "./break-voice-panel";
-import { updateRoom, type RoomPublic, type RoomParticipant } from "@/lib/api";
+import {
+  updateRoom,
+  recordPomodoroCompletion,
+  listFriends,
+  listFriendRequests,
+  sendFriendRequest,
+  type RoomPublic,
+  type RoomParticipant,
+} from "@/lib/api";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const PERSONAL_BACKGROUND_STORAGE_KEY = "cozystudy.personal.backgroundImageUrl";
 
 interface SoloStudyRoomProps {
   room?: RoomPublic;
@@ -49,12 +58,57 @@ export function SoloStudyRoom({
     });
   const isOwner = !!(room && currentUserId && room.owner_id === currentUserId);
   const participants: RoomParticipant[] = room?.participants ?? demoRooms[0]?.participants ?? [];
-  const backgroundImageUrl =
+  const [personalBackgroundUrl, setPersonalBackgroundUrl] = useState<string | null>(null);
+  const [friendIds, setFriendIds] = useState<Set<string>>(new Set());
+  const [pendingRequestReceiverIds, setPendingRequestReceiverIds] = useState<Set<string>>(new Set());
+
+  const refetchFriendsState = useCallback(async () => {
+    if (isDemoMode || !currentUserId) return;
+    try {
+      const [friends, outgoing] = await Promise.all([
+        listFriends(),
+        listFriendRequests("outgoing"),
+      ]);
+      setFriendIds(new Set(friends.map((f) => f.user.id)));
+      setPendingRequestReceiverIds(new Set(outgoing.map((r) => r.receiver_id)));
+    } catch {
+      // keep previous state
+    }
+  }, [currentUserId, isDemoMode]);
+
+  useEffect(() => {
+    refetchFriendsState();
+  }, [refetchFriendsState]);
+
+  const handleSendFriendRequest = useCallback(
+    async (userId: string) => {
+      if (isDemoMode) return;
+      await sendFriendRequest(userId);
+      await refetchFriendsState();
+    },
+    [isDemoMode, refetchFriendsState]
+  );
+
+  useEffect(() => {
+    if (globalThis.window === undefined) return;
+    try {
+      const stored = globalThis.window.localStorage?.getItem(PERSONAL_BACKGROUND_STORAGE_KEY);
+      setPersonalBackgroundUrl(stored?.startsWith("data:") ? stored : null);
+    } catch {
+      setPersonalBackgroundUrl(null);
+    }
+  }, []);
+
+  const roomBackgroundUrl =
     room?.background_image_url && room.background_image_url.length > 0
       ? `${API_BASE}/uploads/${room.background_image_url}`
       : null;
+  const backgroundImageUrl = personalBackgroundUrl ?? roomBackgroundUrl;
 
   const canEditTimerSettings = Boolean(roomId && isOwner && !isDemoMode);
+  const handlePersonalBackgroundChange = useCallback((dataUrl: string | null) => {
+    setPersonalBackgroundUrl(dataUrl);
+  }, []);
 
   const handleSaveTimerSettings = async ({
     pomodoroMinutes,
@@ -76,6 +130,25 @@ export function SoloStudyRoom({
     await onRoomUpdated?.();
     showToast("Pomodoro settings saved.", "success");
   };
+
+  const handlePomodoroComplete = useCallback(
+    async (payload: {
+      duration_minutes: number;
+      started_at: string;
+      session_type: "pomodoro";
+    }) => {
+      if (isDemoMode || !currentUserId) return;
+      try {
+        await recordPomodoroCompletion({
+          ...payload,
+          room_id: roomId ?? null,
+        });
+      } catch {
+        // Non-blocking tracking call; timer flow should continue even if this fails.
+      }
+    },
+    [isDemoMode, currentUserId, roomId]
+  );
 
   return (
     <div
@@ -112,15 +185,21 @@ export function SoloStudyRoom({
       >
         <PomodoroTimer
           onPomodoroStart={sendPomodoroStart}
+          onPomodoroComplete={handlePomodoroComplete}
           onPomodoroReset={sendPomodoroReset}
           onPomodoroPause={sendPomodoroPause}
           syncedPomodoro={lastPomodoroStart}
           pomodoroResetSignal={pomodoroResetSignal}
           pomodoroPauseSignal={pomodoroPauseSignal}
           workSeconds={(room?.study_duration_minutes ?? 25) * 60}
+          roomId={roomId}
+          isOwner={isOwner}
+          onRoomUpdated={onRoomUpdated}
+          onPersonalBackgroundChange={handlePersonalBackgroundChange}
           breakSeconds={(room?.break_duration_minutes ?? 5) * 60}
           longBreakSeconds={longBreakMinutes * 60}
           canEditSettings={canEditTimerSettings}
+          showSettingsButton={!!roomId && !isDemoMode}
           onSaveSettings={handleSaveTimerSettings}
           onPhaseChange={setCurrentPhase}
           isFocusFullscreen={isFocusMode || isBrowserFullscreen}
@@ -128,7 +207,7 @@ export function SoloStudyRoom({
         {!isDemoMode && currentPhase === "break" && (
           <BreakVoicePanel
             isBreak={currentPhase === "break"}
-            currentUserId={currentUserId}
+            currentUserId={currentUserId ?? undefined}
             participants={participants}
             isOwner={isOwner}
             sendVoiceEvent={sendVoiceEvent}
@@ -150,6 +229,10 @@ export function SoloStudyRoom({
         participants={participants}
         onlineUserIds={onlineUserIds}
         hideUntilHover={isFocusMode}
+        currentUserId={currentUserId}
+        friendIds={friendIds}
+        pendingRequestReceiverIds={pendingRequestReceiverIds}
+        onSendFriendRequest={handleSendFriendRequest}
       />
       <div className="group fixed bottom-0 right-0 z-50">
         {isFocusMode && (

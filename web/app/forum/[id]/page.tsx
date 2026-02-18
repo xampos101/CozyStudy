@@ -7,11 +7,12 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import DOMPurify from "dompurify";
 import {
   Loader2,
-  Heart,
   User,
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  ChevronDown,
   FileText,
   Download,
   MessageSquare,
@@ -26,10 +27,10 @@ import { useToast } from "@/components/ui/toast";
 import { useDemo } from "@/lib/demo-context";
 import {
   getForumPost,
-  toggleForumLike,
+  setForumPostVote,
+  setForumCommentVote,
   createForumComment,
   uploadForumCommentAttachment,
-  toggleForumCommentLike,
   deleteForumPost,
   deleteForumComment,
   getMe,
@@ -314,45 +315,53 @@ export default function ForumPostPage() {
     fetchPost();
   }, [isDemoMode, fetchPost]);
 
-  const handleToggleLike = async () => {
+  const handlePostVote = async (value: 1 | -1 | 0) => {
     if (!post || isDemoMode) return;
+    const prevVote = post.user_vote;
+    const prevScore = post.score;
+    setPost((p) =>
+      p ? { ...p, user_vote: value, score: p.score - prevVote + value } : null
+    );
     try {
-      const res = await toggleForumLike(post.id);
-      setPost((p) =>
-        p
-          ? {
-              ...p,
-              liked_by_user: res.liked,
-              like_count: p.like_count + (res.liked ? 1 : -1),
-            }
-          : null
-      );
+      await setForumPostVote(post.id, value);
     } catch {
-      showToast("Failed to update like.", "error");
+      setPost((p) =>
+        p ? { ...p, user_vote: prevVote, score: prevScore } : null
+      );
+      showToast("Failed to update vote.", "error");
     }
   };
 
-  const handleToggleCommentLike = async (comment: ForumPostComment) => {
+  const handleCommentVote = async (comment: ForumPostComment, value: 1 | -1 | 0) => {
     if (isDemoMode) return;
+    const prevVote = comment.user_vote;
+    const prevScore = comment.score;
+    setPost((p) => {
+      if (!p) return null;
+      return {
+        ...p,
+        comments: p.comments.map((c) =>
+          c.id === comment.id
+            ? { ...c, user_vote: value, score: c.score - prevVote + value }
+            : c
+        ),
+      };
+    });
     try {
-      const res = await toggleForumCommentLike(comment.id);
+      await setForumCommentVote(comment.id, value);
+    } catch {
       setPost((p) => {
         if (!p) return null;
         return {
           ...p,
           comments: p.comments.map((c) =>
             c.id === comment.id
-              ? {
-                  ...c,
-                  liked_by_user: res.liked,
-                  like_count: c.like_count + (res.liked ? 1 : -1),
-                }
+              ? { ...c, user_vote: prevVote, score: prevScore }
               : c
           ),
         };
       });
-    } catch {
-      showToast("Failed to update comment like.", "error");
+      showToast("Failed to update comment vote.", "error");
     }
   };
 
@@ -658,58 +667,77 @@ export default function ForumPostPage() {
         </Link>
 
         {/* Post */}
-        <article className="mt-6 rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-sm">
-          <div className="flex items-start justify-between gap-2">
-            <h1 className="text-2xl font-bold text-rust-brown-900">
-              {post.title}
-            </h1>
-            {currentUserId === post.author_id && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-muted-foreground hover:text-destructive"
-                onClick={() => setPendingDeletePost(true)}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            )}
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
-            {post.author && (
-              <span className="flex items-center gap-1">
-                <User className="size-4" />
-                {post.author.username}
-              </span>
-            )}
-            <span>{formatDate(post.created_at)}</span>
-            <span className="rounded-full bg-soft-peach px-2 py-0.5 text-xs capitalize">
-              {post.category}
-            </span>
-            {post.note_id && (
-              <span className="rounded-full bg-tea-green/50 px-2 py-0.5 text-xs">
-                From note
-              </span>
-            )}
-          </div>
-
-          {/* Like */}
-          <div className="mt-4">
+        <article className="mt-6 flex gap-4 rounded-2xl border border-rust-brown-200 bg-card p-6 shadow-sm">
+          <div className="flex flex-col items-center gap-0 py-1">
             <Button
               variant="ghost"
-              size="sm"
-              className="gap-1 text-muted-foreground"
-              onClick={handleToggleLike}
+              size="icon"
+              className="h-9 w-9 rounded-lg text-muted-foreground hover:text-primary"
+              onClick={() => handlePostVote(post.user_vote === 1 ? 0 : 1)}
             >
-              <Heart
-                className={`size-4 ${
-                  post.liked_by_user
-                    ? "fill-destructive text-destructive"
-                    : ""
+              <ChevronUp
+                className={`size-5 ${
+                  post.user_vote === 1 ? "text-primary fill-primary" : ""
                 }`}
               />
-              {post.like_count} {post.like_count === 1 ? "like" : "likes"}
+            </Button>
+            <span className="min-w-[2rem] text-center text-sm font-medium tabular-nums">
+              {post.score}
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-9 w-9 rounded-lg text-muted-foreground hover:text-primary"
+              onClick={() => handlePostVote(post.user_vote === -1 ? 0 : -1)}
+            >
+              <ChevronDown
+                className={`size-5 ${
+                  post.user_vote === -1 ? "text-primary fill-primary" : ""
+                }`}
+              />
             </Button>
           </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-start justify-between gap-2">
+              <h1 className="text-2xl font-bold text-rust-brown-900">
+                {post.title}
+              </h1>
+              {currentUserId === post.author_id && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="text-muted-foreground hover:text-destructive"
+                  onClick={() => setPendingDeletePost(true)}
+                >
+                  <Trash2 className="size-4" />
+                </Button>
+              )}
+            </div>
+            <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+              {post.author && (
+                <span className="flex items-center gap-1">
+                  <User className="size-4" />
+                  {post.author.username}
+                </span>
+              )}
+              <span>{formatDate(post.created_at)}</span>
+              {post.community && (
+                <Link
+                  href={`/forum/c/${post.community.slug}`}
+                  className="rounded-full bg-soft-peach px-2 py-0.5 text-xs hover:bg-soft-peach/80"
+                >
+                  c/{post.community.slug}
+                </Link>
+              )}
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs capitalize">
+                {post.category}
+              </span>
+              {post.note_id && (
+                <span className="rounded-full bg-tea-green/50 px-2 py-0.5 text-xs">
+                  From note
+                </span>
+              )}
+            </div>
 
           {/* Content */}
           <div className="mt-6">
@@ -771,6 +799,7 @@ export default function ForumPostPage() {
               </div>
             </div>
           )}
+          </div>
         </article>
 
         {/* Comments section */}
@@ -847,7 +876,7 @@ export default function ForumPostPage() {
                   key={comment.id}
                   node={comment}
                   depth={0}
-                  onToggleLike={handleToggleCommentLike}
+                  onVote={handleCommentVote}
                   onDeleteComment={() => void handleDeleteComment()}
                   onRequestDeleteComment={(commentId) => setPendingDeleteCommentId(commentId)}
                   currentUserId={currentUserId}
@@ -901,7 +930,7 @@ type CommentNode = ForumPostComment & { children: CommentNode[] };
 function CommentNodeView({
   node,
   depth,
-  onToggleLike,
+  onVote,
   onDeleteComment,
   onRequestDeleteComment,
   currentUserId,
@@ -921,7 +950,7 @@ function CommentNodeView({
 }: {
   node: CommentNode;
   depth: number;
-  onToggleLike: (comment: ForumPostComment) => void;
+  onVote: (comment: ForumPostComment, value: 1 | -1 | 0) => void;
   onDeleteComment: () => void;
   onRequestDeleteComment: (commentId: string) => void;
   currentUserId: string | null;
@@ -939,13 +968,39 @@ function CommentNodeView({
   renderAttachments: (attachments?: ForumPostCommentAttachment[]) => React.ReactNode;
   formatDate: (s: string) => string;
 }) {
-  const indent = Math.min(depth * 16, 64);
+  const indent = Math.min(depth * 20, 80);
   return (
     <div className="space-y-2">
       <div
-        className="rounded-xl border border-rust-brown-200 bg-card p-4"
+        className="flex gap-2 rounded-xl border border-rust-brown-200 bg-card p-3"
         style={{ marginLeft: indent }}
       >
+        <div className="flex flex-col items-center gap-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 rounded text-muted-foreground hover:text-primary"
+            onClick={() => onVote(node, node.user_vote === 1 ? 0 : 1)}
+          >
+            <ChevronUp
+              className={`size-3.5 ${node.user_vote === 1 ? "text-primary fill-primary" : ""}`}
+            />
+          </Button>
+          <span className="min-w-[1.25rem] text-center text-xs font-medium tabular-nums">
+            {node.score}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 rounded text-muted-foreground hover:text-primary"
+            onClick={() => onVote(node, node.user_vote === -1 ? 0 : -1)}
+          >
+            <ChevronDown
+              className={`size-3.5 ${node.user_vote === -1 ? "text-primary fill-primary" : ""}`}
+            />
+          </Button>
+        </div>
+        <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           {node.author && (
             <span className="flex items-center gap-1 font-medium text-foreground">
@@ -960,19 +1015,6 @@ function CommentNodeView({
         </p>
         {renderAttachments(node.attachments)}
         <div className="mt-2 flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1 text-xs text-muted-foreground"
-            onClick={() => onToggleLike(node)}
-          >
-            <Heart
-              className={`size-3 ${
-                node.liked_by_user ? "fill-destructive text-destructive" : ""
-              }`}
-            />
-            {node.like_count}
-          </Button>
           <Button
             variant="ghost"
             size="sm"
@@ -1058,6 +1100,7 @@ function CommentNodeView({
             </div>
           </form>
         )}
+        </div>
       </div>
       {node.children.length > 0 && (
         <div className="space-y-2">
@@ -1066,7 +1109,7 @@ function CommentNodeView({
               key={child.id}
               node={child}
               depth={depth + 1}
-              onToggleLike={onToggleLike}
+              onVote={onVote}
               onDeleteComment={onDeleteComment}
               onRequestDeleteComment={onRequestDeleteComment}
               currentUserId={currentUserId}

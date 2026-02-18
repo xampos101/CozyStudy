@@ -117,16 +117,41 @@ async def chat_with_room_knowledge(
         return chat_session.id, image_markdown, citations
 
     if not ranked:
-        response = (
-            "Δεν βρέθηκε σχετικό evidence στις πηγές του room για αυτή την ερώτηση. "
-            "Ανέβασε περισσότερες σημειώσεις/αρχεία ή κάνε πιο συγκεκριμένη ερώτηση."
+        # Short/greeting messages: reply as a friendly LLM instead of "no evidence"
+        prompt_lower = prompt.strip().lower()
+        is_short_or_greeting = (
+            len(prompt_lower) <= 30
+            or prompt_lower in ("γεια", "γεια σου", "hello", "hi", "hey")
+            or prompt_lower.startswith(("γεια ", "hello ", "hi ", "hey "))
         )
-        citations: list[dict] = []
+        tokens_used = None
+        if is_short_or_greeting:
+            fallback_system = (
+                "You are CozyStudy Room AI. The user sent a short message or greeting. "
+                "Reply briefly and friendly in Greek. Invite them to ask about their uploaded sources."
+            )
+            result = await client.chat_completion(
+                model=settings.llm_default_model,
+                messages=[
+                    LLMMessage(role="system", content=fallback_system),
+                    LLMMessage(role="user", content=prompt),
+                ],
+            )
+            response = result.content.strip()
+            if isinstance(result.total_tokens, int):
+                tokens_used = result.total_tokens
+            citations = []
+        else:
+            response = (
+                "Δεν βρέθηκε σχετικό evidence στις πηγές του room για αυτή την ερώτηση. "
+                "Ανέβασε περισσότερες σημειώσεις/αρχεία ή κάνε πιο συγκεκριμένη ερώτηση."
+            )
+            citations = []
         await repo.add_message(
             session_id=chat_session.id,
             role="assistant",
             content=response,
-            tokens_used=None,
+            tokens_used=tokens_used,
             citations_json=citations,
         )
         await session.commit()

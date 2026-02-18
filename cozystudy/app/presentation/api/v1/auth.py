@@ -31,9 +31,21 @@ from cozystudy.app.shared.exceptions import AuthError
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+def _cookie_kwargs(settings) -> dict:
+    """Common cookie options (secure, samesite) from settings."""
+    return {
+        "httponly": True,
+        "secure": settings.cookie_secure,
+        "samesite": settings.cookie_samesite,
+    }
+
+
 def _set_auth_cookies(response: Response, *, access_token: str, refresh_token: str) -> None:
     """
     Set auth cookies on the response.
+
+    In dev, also sets cookies for both Domain=localhost and Domain=127.0.0.1
+    so that switching between localhost and 127.0.0.1 does not lose the session.
 
     Args:
         response: FastAPI response.
@@ -43,43 +55,49 @@ def _set_auth_cookies(response: Response, *, access_token: str, refresh_token: s
     Returns:
         None
     """
-
     settings = get_settings()
     csrf_token = secrets.token_urlsafe(32)
+    opts = _cookie_kwargs(settings)
 
-    response.set_cookie(
-        key="access_token",
-        value=access_token,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite=settings.cookie_samesite,
-        max_age=int(settings.jwt_access_ttl_seconds),
-        path="/",
-    )
-    response.set_cookie(
-        key="refresh_token",
-        value=refresh_token,
-        httponly=True,
-        secure=settings.cookie_secure,
-        samesite=settings.cookie_samesite,
-        max_age=int(settings.jwt_refresh_ttl_seconds),
-        path="/",
-    )
-    # Double-submit CSRF token: readable by JS, must be echoed in X-CSRF-Token header.
-    response.set_cookie(
-        key="csrf_token",
-        value=csrf_token,
-        httponly=False,
-        secure=settings.cookie_secure,
-        samesite=settings.cookie_samesite,
-        max_age=int(settings.jwt_refresh_ttl_seconds),
-        path="/",
-    )
+    def set_access(domain: str | None = None) -> None:
+        kw = {**opts, "path": "/", "max_age": int(settings.jwt_access_ttl_seconds)}
+        if domain is not None:
+            kw["domain"] = domain
+        response.set_cookie(key="access_token", value=access_token, **kw)
+
+    def set_refresh(domain: str | None = None) -> None:
+        kw = {**opts, "path": "/", "max_age": int(settings.jwt_refresh_ttl_seconds)}
+        if domain is not None:
+            kw["domain"] = domain
+        response.set_cookie(key="refresh_token", value=refresh_token, **kw)
+
+    def set_csrf(domain: str | None = None) -> None:
+        kw = {
+            **{k: v for k, v in opts.items() if k != "httponly"},
+            "httponly": False,
+            "path": "/",
+            "max_age": int(settings.jwt_refresh_ttl_seconds),
+        }
+        if domain is not None:
+            kw["domain"] = domain
+        response.set_cookie(key="csrf_token", value=csrf_token, **kw)
+
+    # Default: no domain (cookie for request host)
+    set_access()
+    set_refresh()
+    set_csrf()
+
+    # Dev: set for both loopback hosts so localhost vs 127.0.0.1 both work
+    if settings.app_env == "dev":
+        for domain in ("localhost", "127.0.0.1"):
+            set_access(domain)
+            set_refresh(domain)
+            set_csrf(domain)
 
 
 def _clear_auth_cookies(response: Response) -> None:
     """
-    Clear auth cookies.
+    Clear auth cookies (including domain-specific ones set in dev).
 
     Args:
         response: FastAPI response.
@@ -87,10 +105,12 @@ def _clear_auth_cookies(response: Response) -> None:
     Returns:
         None
     """
-
-    response.delete_cookie("access_token", path="/")
-    response.delete_cookie("refresh_token", path="/")
-    response.delete_cookie("csrf_token", path="/")
+    settings = get_settings()
+    for name in ("access_token", "refresh_token", "csrf_token"):
+        response.delete_cookie(name, path="/")
+        if settings.app_env == "dev":
+            for domain in ("localhost", "127.0.0.1"):
+                response.delete_cookie(name, path="/", domain=domain)
 
 
 @router.post("/register", response_model=AuthResponse)

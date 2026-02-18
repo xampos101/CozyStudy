@@ -102,6 +102,20 @@ class ConnectionManager:
                     return conn.user_id
         return None
 
+    async def get_connection_count(self, room_id: UUID) -> int:
+        """
+        Return the number of unique users currently connected to the room.
+
+        Args:
+            room_id: Room UUID.
+
+        Returns:
+            int: Count of unique user_ids with an active connection.
+        """
+        async with self._lock:
+            conns = self._rooms.get(room_id, [])
+            return len({c.user_id for c in conns})
+
     async def has_user(self, room_id: UUID, user_id: UUID) -> bool:
         """
         Check whether a user currently has an active websocket in a room.

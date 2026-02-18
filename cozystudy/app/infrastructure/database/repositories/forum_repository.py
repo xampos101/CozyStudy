@@ -1,26 +1,28 @@
 """
-Forum repository: posts, attachments, comments, likes.
+Forum repository: posts, attachments, comments, votes.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from cozystudy.app.infrastructure.database.models.forum_post import (
     ForumPostAttachmentModel,
     ForumPostCommentAttachmentModel,
-    ForumPostCommentLikeModel,
     ForumPostCommentModel,
-    ForumPostLikeModel,
+    ForumPostCommentVoteModel,
     ForumPostModel,
+    ForumPostVoteModel,
 )
 from cozystudy.app.infrastructure.security.data_encryption import DataEncryptionService
 from cozystudy.app.shared.exceptions import AppError
+
+ForumPostSort = str  # "new" | "top" | "hot"
 
 
 class ForumRepository:
@@ -49,30 +51,83 @@ class ForumRepository:
         limit: int = 20,
         offset: int = 0,
         category: str | None = None,
+        community_id: uuid.UUID | None = None,
+        community_slug: str | None = None,
+        sort: ForumPostSort = "new",
+        search: str | None = None,
+        top_time: str | None = None,
     ) -> tuple[list[ForumPostModel], int]:
         """
-        List forum posts with optional category filter.
+        List forum posts with optional filters and sort.
 
         Args:
             limit: Max results.
             offset: Offset.
             category: Optional category filter.
+            community_id: Optional filter by community id.
+            community_slug: Optional filter by community slug (resolved to id).
+            sort: "new" (created_at desc), "top" (score desc), "hot" (score desc, created_at desc).
+            search: Optional search term; matches title or excerpt (ILIKE).
+            top_time: When sort is "top", optional filter: "day", "week", "month", or "all".
 
         Returns:
             tuple: (list of posts, total count).
         """
-        base = select(ForumPostModel).options(selectinload(ForumPostModel.author))
+        from cozystudy.app.infrastructure.database.models.forum_community import ForumCommunityModel
+
+        base = select(ForumPostModel).options(
+            selectinload(ForumPostModel.author),
+            selectinload(ForumPostModel.community),
+        )
         count_stmt = select(func.count()).select_from(ForumPostModel)
+
         if category:
             base = base.where(ForumPostModel.category == category)
             count_stmt = count_stmt.where(ForumPostModel.category == category)
+        if community_id:
+            base = base.where(ForumPostModel.community_id == community_id)
+            count_stmt = count_stmt.where(ForumPostModel.community_id == community_id)
+        if community_slug:
+            base = base.join(ForumCommunityModel).where(ForumCommunityModel.slug == community_slug)
+            count_stmt = count_stmt.join(ForumCommunityModel).where(ForumCommunityModel.slug == community_slug)
+
+        search_term = search.strip() if search else ""
+        if search_term:
+            pattern = f"%{search_term}%"
+            search_filter = or_(
+                ForumPostModel.title.ilike(pattern),
+                ForumPostModel.excerpt.ilike(pattern),
+            )
+            base = base.where(search_filter)
+            count_stmt = count_stmt.where(search_filter)
+
+        if sort == "top" and top_time and top_time != "all":
+            now = datetime.now(timezone.utc)
+            if top_time == "day":
+                since = now - timedelta(days=1)
+            elif top_time == "week":
+                since = now - timedelta(weeks=1)
+            elif top_time == "month":
+                since = now - timedelta(days=30)
+            else:
+                since = None
+            if since is not None:
+                base = base.where(ForumPostModel.created_at >= since)
+                count_stmt = count_stmt.where(ForumPostModel.created_at >= since)
 
         total = (await self._session.execute(count_stmt)).scalar_one()
-        stmt = (
-            base.order_by(ForumPostModel.created_at.desc())
-            .limit(limit)
-            .offset(offset)
-        )
+
+        if sort == "top":
+            order = ForumPostModel.score.desc()
+        elif sort == "hot":
+            order = (ForumPostModel.score.desc(), ForumPostModel.created_at.desc())
+        else:
+            order = ForumPostModel.created_at.desc()
+
+        if isinstance(order, tuple):
+            stmt = base.order_by(*order).limit(limit).offset(offset)
+        else:
+            stmt = base.order_by(order).limit(limit).offset(offset)
         res = await self._session.execute(stmt)
         return list(res.scalars().unique().all()), total
 
@@ -83,6 +138,7 @@ class ForumRepository:
         load_note: bool = True,
         load_attachments: bool = False,
         load_comments: bool = False,
+        load_community: bool = False,
     ) -> ForumPostModel | None:
         """
         Fetch a forum post by id.
@@ -92,6 +148,7 @@ class ForumRepository:
             load_note: Whether to load the related note.
             load_attachments: Whether to load attachments.
             load_comments: Whether to load comments.
+            load_community: Whether to load community (and its owner).
 
         Returns:
             ForumPostModel | None: Post if found.
@@ -109,6 +166,11 @@ class ForumRepository:
                 selectinload(ForumPostModel.comments)
                 .selectinload(ForumPostCommentModel.attachments),
             )
+        if load_community:
+            from cozystudy.app.infrastructure.database.models.forum_community import ForumCommunityModel
+            stmt = stmt.options(
+                selectinload(ForumPostModel.community).selectinload(ForumCommunityModel.owner)
+            )
         res = await self._session.execute(stmt)
         return res.scalar_one_or_none()
 
@@ -121,6 +183,7 @@ class ForumRepository:
         note_id: uuid.UUID | None = None,
         excerpt: str | None = None,
         category: str = "general",
+        community_id: uuid.UUID | None = None,
     ) -> ForumPostModel:
         """
         Create a forum post (standalone or note-based).
@@ -132,6 +195,7 @@ class ForumRepository:
             note_id: Optional note UUID (for note-based posts).
             excerpt: Optional excerpt.
             category: Category string.
+            community_id: Optional community UUID.
 
         Returns:
             ForumPostModel: Created post.
@@ -150,6 +214,7 @@ class ForumRepository:
             note_id=note_id,
             excerpt=excerpt,
             category=category,
+            community_id=community_id,
             created_at=now,
             updated_at=now,
         )
@@ -167,50 +232,59 @@ class ForumRepository:
         await self._session.delete(post)
         await self._session.flush()
 
-    async def user_liked(self, post_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    async def get_user_post_vote(self, post_id: uuid.UUID, user_id: uuid.UUID) -> int:
         """
-        Check if user has liked a post.
+        Get the current user vote on a post (1, -1, or 0 if none).
 
         Args:
             post_id: Post UUID.
             user_id: User UUID.
 
         Returns:
-            bool: True if user liked the post.
+            int: 1, -1, or 0.
         """
-        stmt = select(ForumPostLikeModel).where(
-            ForumPostLikeModel.post_id == post_id,
-            ForumPostLikeModel.user_id == user_id,
+        stmt = select(ForumPostVoteModel).where(
+            ForumPostVoteModel.post_id == post_id,
+            ForumPostVoteModel.user_id == user_id,
         )
         res = await self._session.execute(stmt)
-        return res.scalar_one_or_none() is not None
+        row = res.scalar_one_or_none()
+        return row.value if row else 0
 
-    async def toggle_like(self, post_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    async def set_post_vote(
+        self,
+        post_id: uuid.UUID,
+        user_id: uuid.UUID,
+        value: int,
+    ) -> None:
         """
-        Toggle like on a post.
+        Set or remove vote on a post. Value 0 removes the vote.
 
         Args:
             post_id: Post UUID.
             user_id: User UUID.
-
-        Returns:
-            bool: True if post is now liked, False if unliked.
+            value: 1, -1, or 0 (remove).
         """
-        existing = await self._session.execute(
-            select(ForumPostLikeModel).where(
-                ForumPostLikeModel.post_id == post_id,
-                ForumPostLikeModel.user_id == user_id,
-            )
+        stmt = select(ForumPostVoteModel).where(
+            ForumPostVoteModel.post_id == post_id,
+            ForumPostVoteModel.user_id == user_id,
         )
-        like = existing.scalar_one_or_none()
-        if like:
-            await self._session.delete(like)
+        res = await self._session.execute(stmt)
+        existing = res.scalar_one_or_none()
+        if value == 0:
+            if existing:
+                await self._session.delete(existing)
+                await self._session.flush()
+            return
+        if value not in (1, -1):
+            return
+        if existing:
+            existing.value = value
             await self._session.flush()
-            return False
-        new_like = ForumPostLikeModel(post_id=post_id, user_id=user_id)
-        self._session.add(new_like)
-        await self._session.flush()
-        return True
+        else:
+            vote = ForumPostVoteModel(post_id=post_id, user_id=user_id, value=value)
+            self._session.add(vote)
+            await self._session.flush()
 
     # ------------------------------------------------------------------
     # Attachments
@@ -381,50 +455,59 @@ class ForumRepository:
         res = await self._session.execute(stmt)
         return list(res.scalars().unique().all()), total
 
-    async def user_liked_comment(self, comment_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    async def get_user_comment_vote(self, comment_id: uuid.UUID, user_id: uuid.UUID) -> int:
         """
-        Check if user has liked a comment.
+        Get the current user vote on a comment (1, -1, or 0 if none).
 
         Args:
             comment_id: Comment UUID.
             user_id: User UUID.
 
         Returns:
-            bool: True if user liked the comment.
+            int: 1, -1, or 0.
         """
-        stmt = select(ForumPostCommentLikeModel).where(
-            ForumPostCommentLikeModel.comment_id == comment_id,
-            ForumPostCommentLikeModel.user_id == user_id,
+        stmt = select(ForumPostCommentVoteModel).where(
+            ForumPostCommentVoteModel.comment_id == comment_id,
+            ForumPostCommentVoteModel.user_id == user_id,
         )
         res = await self._session.execute(stmt)
-        return res.scalar_one_or_none() is not None
+        row = res.scalar_one_or_none()
+        return row.value if row else 0
 
-    async def toggle_comment_like(self, comment_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    async def set_comment_vote(
+        self,
+        comment_id: uuid.UUID,
+        user_id: uuid.UUID,
+        value: int,
+    ) -> None:
         """
-        Toggle like on a comment.
+        Set or remove vote on a comment. Value 0 removes the vote.
 
         Args:
             comment_id: Comment UUID.
             user_id: User UUID.
-
-        Returns:
-            bool: True if now liked, False if unliked.
+            value: 1, -1, or 0 (remove).
         """
-        existing = await self._session.execute(
-            select(ForumPostCommentLikeModel).where(
-                ForumPostCommentLikeModel.comment_id == comment_id,
-                ForumPostCommentLikeModel.user_id == user_id,
-            )
+        stmt = select(ForumPostCommentVoteModel).where(
+            ForumPostCommentVoteModel.comment_id == comment_id,
+            ForumPostCommentVoteModel.user_id == user_id,
         )
-        like = existing.scalar_one_or_none()
-        if like:
-            await self._session.delete(like)
+        res = await self._session.execute(stmt)
+        existing = res.scalar_one_or_none()
+        if value == 0:
+            if existing:
+                await self._session.delete(existing)
+                await self._session.flush()
+            return
+        if value not in (1, -1):
+            return
+        if existing:
+            existing.value = value
             await self._session.flush()
-            return False
-        new_like = ForumPostCommentLikeModel(comment_id=comment_id, user_id=user_id)
-        self._session.add(new_like)
-        await self._session.flush()
-        return True
+        else:
+            vote = ForumPostCommentVoteModel(comment_id=comment_id, user_id=user_id, value=value)
+            self._session.add(vote)
+            await self._session.flush()
 
     async def add_comment_attachment(
         self,

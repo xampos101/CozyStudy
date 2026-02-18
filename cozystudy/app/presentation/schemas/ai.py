@@ -40,6 +40,14 @@ class RoomAIChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=8000)
     scope: Literal["shared", "personal"] = "personal"
     thread_id: UUID | None = None
+    audio_style: Literal["overview", "podcast"] | None = None
+
+
+class RoomAIPodcastSaveRequest(BaseModel):
+    """Request to save a podcast artifact (backend generates MP3 from script)."""
+
+    script: str = Field(min_length=1, max_length=12000)
+    title: str | None = Field(None, max_length=200)
 
 
 class RoomAIChatResponse(BaseModel):
@@ -49,6 +57,7 @@ class RoomAIChatResponse(BaseModel):
     scope: Literal["shared", "personal"]
     answer: str
     citations: list[RoomAICitation]
+    source: Literal["notebooklm", "room_sources"] | None = None
 
 
 class AIChatResponse(BaseModel):

@@ -45,6 +45,11 @@ class InputSanitizer:
     }
 
     @classmethod
+    def sanitize_plain_text(cls, content: str) -> str:
+        """Strip all HTML from plain text (e.g. chat messages)."""
+        return bleach.clean(content or "", tags=[], strip=True).strip()
+
+    @classmethod
     def sanitize_html(cls, content: str) -> str:
         """Sanitize HTML by allow-listing safe tags/attributes."""
         return bleach.clean(

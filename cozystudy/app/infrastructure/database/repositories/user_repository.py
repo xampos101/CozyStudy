@@ -15,6 +15,9 @@ from cozystudy.app.infrastructure.security.data_encryption import DataEncryption
 from cozystudy.app.shared.exceptions import AppError
 
 
+_UNSET = object()
+
+
 class UserRepository:
     """
     Repository for user persistence.
@@ -72,6 +75,30 @@ class UserRepository:
 
         res = await self._session.execute(select(UserModel).where(UserModel.username == username))
         return res.scalar_one_or_none()
+
+    async def search_by_username(
+        self, q: str, *, exclude_user_id: uuid.UUID | None = None, limit: int = 20
+    ) -> list[UserModel]:
+        """
+        Search users by username (ILIKE). Excludes a user id if given.
+
+        Args:
+            q: Search term (min 1 char).
+            exclude_user_id: User to exclude (e.g. current user).
+            limit: Max results.
+
+        Returns:
+            list[UserModel]: Matching users.
+        """
+        if not q or not q.strip():
+            return []
+        term = f"%{q.strip()}%"
+        stmt = select(UserModel).where(UserModel.username.ilike(term), UserModel.is_active.is_(True))
+        if exclude_user_id is not None:
+            stmt = stmt.where(UserModel.id != exclude_user_id)
+        stmt = stmt.order_by(UserModel.username).limit(limit)
+        res = await self._session.execute(stmt)
+        return list(res.scalars().unique().all())
 
     async def create(
         self,
@@ -131,4 +158,41 @@ class UserRepository:
 
         user.last_login = ts
         await self._session.flush()
+
+    async def update_profile(
+        self,
+        user: UserModel,
+        *,
+        full_name: str | None | object = _UNSET,
+        bio: str | None | object = _UNSET,
+        avatar_url: str | None | object = _UNSET,
+    ) -> UserModel:
+        """
+        Update editable profile fields for a user.
+
+        Args:
+            user: Target user model.
+            full_name: Updated full name (None clears). Ignored when unset.
+            bio: Updated biography (None clears). Ignored when unset.
+            avatar_url: Updated avatar path/url (None clears). Ignored when unset.
+
+        Returns:
+            UserModel: Updated user model.
+        """
+        if full_name is not _UNSET:
+            user.full_name = full_name if isinstance(full_name, str) and full_name.strip() else None
+            if self._encryption is not None:
+                if user.full_name:
+                    user.full_name_encrypted = self._encryption.encrypt_field(
+                        user.full_name, context="user:full_name", user_id=user.username
+                    )
+                else:
+                    user.full_name_encrypted = None
+        if bio is not _UNSET:
+            user.bio = bio if isinstance(bio, str) and bio.strip() else None
+        if avatar_url is not _UNSET:
+            user.avatar_url = avatar_url if isinstance(avatar_url, str) and avatar_url.strip() else None
+        user.updated_at = datetime.utcnow()
+        await self._session.flush()
+        return user
 

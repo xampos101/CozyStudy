@@ -197,6 +197,7 @@ class NoteRepository:
         title: str,
         excerpt: str | None,
         category: str = "general",
+        community_id: uuid.UUID | None = None,
     ) -> ForumPostModel:
         """
         Create a NotesHUB forum post linked to a note.
@@ -207,6 +208,7 @@ class NoteRepository:
             title: Forum post title.
             excerpt: Optional excerpt.
             category: Category.
+            community_id: Optional community UUID.
 
         Returns:
             ForumPostModel: Created forum post.
@@ -219,6 +221,7 @@ class NoteRepository:
             title=title,
             excerpt=excerpt,
             category=category,
+            community_id=community_id,
             created_at=now,
             updated_at=now,
         )

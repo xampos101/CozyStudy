@@ -3,7 +3,7 @@
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { BookOpen, LayoutGrid, FileText, MessageSquare, User, LogOut, ChevronDown, Sparkles } from "lucide-react";
+import { BookOpen, LayoutGrid, FileText, MessageSquare, MessageCircle, User, Users, LogOut, ChevronDown, Sparkles } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -13,12 +13,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { getMe, logout } from "@/lib/api";
 import { useAuthModal } from "@/components/auth/auth-modal-provider";
+import { FriendsSidebar } from "@/components/friends/friends-sidebar";
 
 const navLinks = [
   { href: "/", label: "Home", icon: LayoutGrid },
   { href: "/rooms", label: "Rooms", icon: BookOpen },
+  { href: "/messages", label: "Messages", icon: MessageCircle },
   { href: "/forum", label: "Forum", icon: MessageSquare },
   { href: "/ai-chat", label: "AI Chat", icon: Sparkles },
   { href: "/features", label: "Features", icon: FileText },
@@ -31,6 +34,7 @@ export function Navbar() {
 
   const [realUser, setRealUser] = useState<{ username: string } | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
+  const [friendsOpen, setFriendsOpen] = useState(false);
   const isLoggedIn = !!realUser;
 
   useEffect(() => {
@@ -75,6 +79,16 @@ export function Navbar() {
               <User className="size-5" />
               Profile
             </Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={(e) => {
+              e.preventDefault();
+              setFriendsOpen(true);
+            }}
+            className="flex cursor-pointer items-center gap-2"
+          >
+            <Users className="size-5" />
+            Friends
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
@@ -146,6 +160,14 @@ export function Navbar() {
           {authContent}
         </div>
       </div>
+      <Sheet open={friendsOpen} onOpenChange={setFriendsOpen}>
+        <SheetContent side="right" className="w-full sm:max-w-md">
+          <SheetHeader>
+            <SheetTitle>Friends</SheetTitle>
+          </SheetHeader>
+          <FriendsSidebar onClose={() => setFriendsOpen(false)} />
+        </SheetContent>
+      </Sheet>
     </header>
   );
 }

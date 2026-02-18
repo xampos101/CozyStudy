@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, useEffect, useCallback } from "react";
-import { Users, Lock, Globe, Loader2, Trash2 } from "lucide-react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import { Users, Lock, Globe, Loader2, Trash2, ChevronDown, ChevronUp } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader } from "@/components/ui/dialog";
 import { ConfirmationDialog } from "@/components/ui/confirmation-dialog";
@@ -16,7 +16,7 @@ import {
   joinRoom,
   joinRoomById,
   listRooms,
-  discoverRooms,
+  discoverActiveRooms,
   deleteRoom,
   getMe,
   type RoomPublic,
@@ -39,12 +39,23 @@ export default function RoomsPage() {
   const [createIsPublic, setCreateIsPublic] = useState(true);
   const [createStudyDuration, setCreateStudyDuration] = useState(25);
   const [createBreakDuration, setCreateBreakDuration] = useState(5);
+  const [createPassword, setCreatePassword] = useState("");
+  const [createPasswordConfirm, setCreatePasswordConfirm] = useState("");
+  const [joinPassword, setJoinPassword] = useState("");
   const [discoverRoomsList, setDiscoverRoomsList] = useState<RoomPublic[]>([]);
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [showAllRooms, setShowAllRooms] = useState(false);
+  const [discoverSearch, setDiscoverSearch] = useState("");
+  const [discoverSearchDebounced, setDiscoverSearchDebounced] = useState("");
+  const [filterIsPublic, setFilterIsPublic] = useState<boolean | null>(null);
+  const [filterStudyDuration, setFilterStudyDuration] = useState<number | null>(null);
+  const [filterBreakDuration, setFilterBreakDuration] = useState<number | null>(null);
+  const [filterMaxParticipants, setFilterMaxParticipants] = useState<number | null>(null);
   const [joiningRoomId, setJoiningRoomId] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [roomPendingDelete, setRoomPendingDelete] = useState<string | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const discoverSearchRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { showToast } = useToast();
 
   const fetchRooms = useCallback(async () => {
@@ -73,14 +84,42 @@ export default function RoomsPage() {
       .catch(() => setCurrentUserId(null));
   }, [isDemoMode]);
 
+  // Debounce search input for discover
   useEffect(() => {
-    if (isDemoMode) return;
+    if (discoverSearchRef.current) clearTimeout(discoverSearchRef.current);
+    discoverSearchRef.current = setTimeout(() => {
+      setDiscoverSearchDebounced(discoverSearch);
+    }, 300);
+    return () => {
+      if (discoverSearchRef.current) clearTimeout(discoverSearchRef.current);
+    };
+  }, [discoverSearch]);
+
+  // Fetch active discover rooms when "Show all rooms" is open
+  useEffect(() => {
+    if (isDemoMode || !showAllRooms) return;
     setDiscoverLoading(true);
-    discoverRooms(20)
+    discoverActiveRooms({
+      limit: 50,
+      min_online: 1,
+      search: discoverSearchDebounced.trim() || undefined,
+      is_public: filterIsPublic ?? undefined,
+      study_duration_minutes: filterStudyDuration ?? undefined,
+      break_duration_minutes: filterBreakDuration ?? undefined,
+      max_participants: filterMaxParticipants ?? undefined,
+    })
       .then(setDiscoverRoomsList)
       .catch(() => setDiscoverRoomsList([]))
       .finally(() => setDiscoverLoading(false));
-  }, [isDemoMode]);
+  }, [
+    isDemoMode,
+    showAllRooms,
+    discoverSearchDebounced,
+    filterIsPublic,
+    filterStudyDuration,
+    filterBreakDuration,
+    filterMaxParticipants,
+  ]);
 
   const displayRooms = isDemoMode
     ? demoRooms.map((r) => ({
@@ -94,12 +133,27 @@ export default function RoomsPage() {
         study_duration_minutes: 25,
         break_duration_minutes: 5,
         participants: r.participants,
+        online_count: r.participants?.length ?? 0,
       }))
     : rooms;
+
+  const myCreatedRooms = currentUserId
+    ? displayRooms.filter((r) => r.owner_id === currentUserId)
+    : [];
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
     if (!createName.trim() || isDemoMode) return;
+    if (!createIsPublic) {
+      if (!createPassword.trim()) {
+        setError("Password is required for private rooms.");
+        return;
+      }
+      if (createPassword !== createPasswordConfirm) {
+        setError("Passwords do not match.");
+        return;
+      }
+    }
     setCreateSubmitting(true);
     setError(null);
     try {
@@ -108,6 +162,7 @@ export default function RoomsPage() {
         description: createDesc.trim() || null,
         max_participants: createMax,
         is_public: createIsPublic,
+        password: !createIsPublic ? createPassword : undefined,
         study_duration_minutes: createStudyDuration,
         break_duration_minutes: createBreakDuration,
       });
@@ -118,6 +173,8 @@ export default function RoomsPage() {
       setCreateIsPublic(true);
       setCreateStudyDuration(25);
       setCreateBreakDuration(5);
+      setCreatePassword("");
+      setCreatePasswordConfirm("");
       showToast("Room created successfully.", "success");
       router.push(`/room/${room.id}`);
     } catch (e) {
@@ -140,9 +197,10 @@ export default function RoomsPage() {
     setJoinSubmitting(true);
     setError(null);
     try {
-      const room = await joinRoom(code);
+      const room = await joinRoom(code, joinPassword.trim() || undefined);
       setShowJoin(false);
       setJoinCode("");
+      setJoinPassword("");
       showToast("Joined room successfully.", "success");
       router.push(`/room/${room.id}`);
     } catch (e) {
@@ -245,78 +303,21 @@ export default function RoomsPage() {
           </div>
         )}
 
-        {!isDemoMode && (
-          <section className="mt-8">
-            <h2 className="text-xl font-semibold text-rust-brown-900 mb-4">
-              Discover public rooms
-            </h2>
-            {discoverLoading ? (
-              <div className="flex items-center gap-2 text-muted-foreground py-4">
-                <Loader2 className="size-4 animate-spin" />
-                Loading…
-              </div>
-            ) : discoverRoomsList.length === 0 ? (
-              <p className="text-sm text-muted-foreground py-4">
-                No public rooms to discover right now.
-              </p>
-            ) : (
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {discoverRoomsList.map((room) => (
-                  <div
-                    key={room.id}
-                    className="flex flex-col rounded-2xl border border-rust-brown-200 bg-card p-5 shadow-sm transition-shadow hover:shadow-md"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="font-semibold text-foreground">{room.name}</h3>
-                      <span className="flex items-center gap-1 rounded-full bg-soft-peach px-2 py-0.5 text-xs text-rust-brown-800">
-                        <Globe className="size-3" />
-                        Public
-                      </span>
-                    </div>
-                    {room.description && (
-                      <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
-                        {room.description}
-                      </p>
-                    )}
-                    <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-                      <Users className="size-4" />
-                      <span>
-                        {room.participants.length} / {room.max_participants}
-                      </span>
-                    </div>
-                    <Button
-                      size="sm"
-                      className="mt-4 w-full rounded-xl bg-primary hover:bg-rust-brown-600"
-                      disabled={joiningRoomId === room.id}
-                      onClick={() => handleJoinById(room.id)}
-                    >
-                      {joiningRoomId === room.id ? (
-                        <>
-                          <Loader2 className="size-4 animate-spin" />
-                          Joining...
-                        </>
-                      ) : (
-                        "Join room"
-                      )}
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        <h2 className="mt-12 text-xl font-semibold text-rust-brown-900 mb-4">
-          My rooms
+        <h2 className="mt-8 text-xl font-semibold text-rust-brown-900 mb-4">
+          Rooms που δημιούργησα
         </h2>
         {loading ? (
           <div className="mt-4 flex items-center gap-2 text-muted-foreground">
             <Loader2 className="size-4 animate-spin" />
             Loading rooms…
           </div>
+        ) : myCreatedRooms.length === 0 ? (
+          <p className="text-sm text-muted-foreground py-4">
+            Δεν έχεις δημιουργήσει ακόμα δωμάτιο.
+          </p>
         ) : (
           <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {displayRooms.map((room) => (
+            {myCreatedRooms.map((room) => (
               <div
                 key={room.id}
                 className="flex flex-col rounded-2xl border border-rust-brown-200 bg-card p-5 shadow-sm transition-shadow hover:shadow-md"
@@ -324,7 +325,7 @@ export default function RoomsPage() {
                 <div className="flex items-start justify-between gap-2">
                   <h2 className="font-semibold text-foreground">{room.name}</h2>
                   <div className="flex items-center gap-1 shrink-0">
-                    {!isDemoMode && currentUserId && room.owner_id === currentUserId && (
+                    {!isDemoMode && currentUserId && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -337,16 +338,16 @@ export default function RoomsPage() {
                       </Button>
                     )}
                     {room.is_public ? (
-                    <span className="flex items-center gap-1 rounded-full bg-soft-peach px-2 py-0.5 text-xs text-rust-brown-800">
-                      <Globe className="size-3" />
-                      Public
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1 rounded-full bg-rust-brown-200 px-2 py-0.5 text-xs text-rust-brown-800">
-                      <Lock className="size-3" />
-                      Private
-                    </span>
-                  )}
+                      <span className="flex items-center gap-1 rounded-full bg-soft-peach px-2 py-0.5 text-xs text-rust-brown-800">
+                        <Globe className="size-3" />
+                        Public
+                      </span>
+                    ) : (
+                      <span className="flex items-center gap-1 rounded-full bg-rust-brown-200 px-2 py-0.5 text-xs text-rust-brown-800">
+                        <Lock className="size-3" />
+                        Private
+                      </span>
+                    )}
                   </div>
                 </div>
                 {room.description && (
@@ -357,7 +358,7 @@ export default function RoomsPage() {
                 <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
                   <Users className="size-4" />
                   <span>
-                    {room.participants.length} / {room.max_participants}
+                    {room.online_count ?? room.participants.length} / {room.max_participants}
                   </span>
                   <span className="text-xs">· {room.room_code}</span>
                 </div>
@@ -372,6 +373,195 @@ export default function RoomsPage() {
               </div>
             ))}
           </div>
+        )}
+
+        {!isDemoMode && (
+          <section className="mt-12">
+            <Button
+              variant="outline"
+              className="rounded-2xl border-rust-brown-300"
+              onClick={() => setShowAllRooms((v) => !v)}
+            >
+              {showAllRooms ? (
+                <>
+                  <ChevronUp className="size-4 mr-2" />
+                  Hide all rooms
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="size-4 mr-2" />
+                  Show all rooms
+                </>
+              )}
+            </Button>
+            {showAllRooms && (
+              <div className="mt-4 space-y-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
+                  <Input
+                    placeholder="Search by room name or creator..."
+                    value={discoverSearch}
+                    onChange={(e) => setDiscoverSearch(e.target.value)}
+                    className="max-w-xs"
+                  />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={filterIsPublic === null ? "" : String(filterIsPublic)}
+                      onChange={(e) =>
+                        setFilterIsPublic(
+                          e.target.value === "" ? null : e.target.value === "true"
+                        )
+                      }
+                      className="rounded-lg border border-rust-brown-200 bg-card px-3 py-2 text-sm"
+                    >
+                      <option value="">All (public + private)</option>
+                      <option value="true">Public</option>
+                      <option value="false">Private</option>
+                    </select>
+                    <select
+                      value={filterStudyDuration ?? ""}
+                      onChange={(e) =>
+                        setFilterStudyDuration(
+                          e.target.value === "" ? null : Number(e.target.value)
+                        )
+                      }
+                      className="rounded-lg border border-rust-brown-200 bg-card px-3 py-2 text-sm"
+                    >
+                      <option value="">Pomodoro: any</option>
+                      <option value="25">25 min</option>
+                      <option value="50">50 min</option>
+                      <option value="90">90 min</option>
+                    </select>
+                    <select
+                      value={filterBreakDuration ?? ""}
+                      onChange={(e) =>
+                        setFilterBreakDuration(
+                          e.target.value === "" ? null : Number(e.target.value)
+                        )
+                      }
+                      className="rounded-lg border border-rust-brown-200 bg-card px-3 py-2 text-sm"
+                    >
+                      <option value="">Break: any</option>
+                      <option value="5">5 min</option>
+                      <option value="10">10 min</option>
+                      <option value="15">15 min</option>
+                    </select>
+                    <select
+                      value={filterMaxParticipants ?? ""}
+                      onChange={(e) =>
+                        setFilterMaxParticipants(
+                          e.target.value === "" ? null : Number(e.target.value)
+                        )
+                      }
+                      className="rounded-lg border border-rust-brown-200 bg-card px-3 py-2 text-sm"
+                    >
+                      <option value="">Max users: any</option>
+                      <option value="5">Up to 5</option>
+                      <option value="10">Up to 10</option>
+                      <option value="20">Up to 20</option>
+                      <option value="50">Up to 50</option>
+                    </select>
+                  </div>
+                </div>
+                {discoverLoading ? (
+                  <div className="flex items-center gap-2 text-muted-foreground py-4">
+                    <Loader2 className="size-4 animate-spin" />
+                    Loading active rooms…
+                  </div>
+                ) : discoverRoomsList.length === 0 ? (
+                  <p className="text-sm text-muted-foreground py-4">
+                    No active rooms right now. Only rooms with at least 1 person online are shown.
+                  </p>
+                ) : (
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                    {discoverRoomsList.map((room) => {
+                      const isFull =
+                        (room.online_count ?? room.participants.length) >= room.max_participants;
+                      const displayCount = room.online_count ?? room.participants.length;
+                      const isMember = currentUserId && room.participants.some((p) => p.id === currentUserId);
+                      return (
+                        <div
+                          key={room.id}
+                          className="flex flex-col rounded-2xl border border-rust-brown-200 bg-card p-5 shadow-sm transition-shadow hover:shadow-md"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-semibold text-foreground">{room.name}</h3>
+                            {room.is_public ? (
+                              <span className="flex items-center gap-1 rounded-full bg-soft-peach px-2 py-0.5 text-xs text-rust-brown-800">
+                                <Globe className="size-3" />
+                                Public
+                              </span>
+                            ) : (
+                              <span className="flex items-center gap-1 rounded-full bg-rust-brown-200 px-2 py-0.5 text-xs text-rust-brown-800">
+                                <Lock className="size-3" />
+                                Private
+                              </span>
+                            )}
+                          </div>
+                          {room.owner_username && (
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              by {room.owner_username}
+                            </p>
+                          )}
+                          {room.description && (
+                            <p className="mt-2 line-clamp-2 text-sm text-muted-foreground">
+                              {room.description}
+                            </p>
+                          )}
+                          <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                            <Users className="size-4" />
+                            <span>
+                              {displayCount} / {room.max_participants} online
+                            </span>
+                          </div>
+                          {isMember ? (
+                            <Link href={`/room/${room.id}`} className="mt-4 block">
+                              <Button
+                                size="sm"
+                                className="w-full rounded-xl bg-primary hover:bg-rust-brown-600"
+                              >
+                                Open room
+                              </Button>
+                            </Link>
+                          ) : room.is_public ? (
+                            <Button
+                              size="sm"
+                              className="mt-4 w-full rounded-xl bg-primary hover:bg-rust-brown-600"
+                              disabled={joiningRoomId === room.id || isFull}
+                              onClick={() => handleJoinById(room.id)}
+                            >
+                              {joiningRoomId === room.id ? (
+                                <>
+                                  <Loader2 className="size-4 animate-spin" />
+                                  Joining...
+                                </>
+                              ) : isFull ? (
+                                "Room full"
+                              ) : (
+                                "Join room"
+                              )}
+                            </Button>
+                          ) : (
+                            <Link
+                              href={`/room/${room.id}?code=${encodeURIComponent(room.room_code)}`}
+                              className="mt-4 block"
+                            >
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                className="w-full rounded-xl"
+                              >
+                                Private – join with code
+                              </Button>
+                            </Link>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         )}
 
         {isDemoMode && (
@@ -486,6 +676,34 @@ export default function RoomsPage() {
                   Private room (join only with code or invite link)
                 </Label>
               </div>
+              {!createIsPublic && (
+                <>
+                  <div>
+                    <Label htmlFor="create-password">Room password</Label>
+                    <Input
+                      id="create-password"
+                      type="password"
+                      value={createPassword}
+                      onChange={(e) => setCreatePassword(e.target.value)}
+                      placeholder="Min 4 characters"
+                      minLength={4}
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="create-password-confirm">Confirm password</Label>
+                    <Input
+                      id="create-password-confirm"
+                      type="password"
+                      value={createPasswordConfirm}
+                      onChange={(e) => setCreatePasswordConfirm(e.target.value)}
+                      placeholder="Repeat password"
+                      minLength={4}
+                      className="mt-1"
+                    />
+                  </div>
+                </>
+              )}
               <div className="flex gap-2">
                 <Button
                   type="button"
@@ -534,6 +752,17 @@ export default function RoomsPage() {
                   placeholder="ABCD1234"
                   required
                   className="mt-1 font-mono"
+                />
+              </div>
+              <div>
+                <Label htmlFor="join-password">Room password (required for private rooms)</Label>
+                <Input
+                  id="join-password"
+                  type="password"
+                  value={joinPassword}
+                  onChange={(e) => setJoinPassword(e.target.value)}
+                  placeholder="Leave empty for public rooms"
+                  className="mt-1"
                 />
               </div>
               <div className="flex gap-2">

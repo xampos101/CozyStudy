@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from cozystudy.app.application.services.file_validator import MAX_FILE_SIZE_BYTES, validate_upload
 from cozystudy.app.config import get_settings
 from cozystudy.app.infrastructure.database.base import get_session
+from cozystudy.app.infrastructure.database.repositories.forum_community_repository import ForumCommunityRepository
 from cozystudy.app.infrastructure.database.repositories.forum_repository import ForumRepository
 from cozystudy.app.infrastructure.database.repositories.note_repository import NoteRepository
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
@@ -19,6 +20,9 @@ from cozystudy.app.infrastructure.security.input_sanitizer import InputSanitizer
 from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
 from cozystudy.app.presentation.schemas.forum import (
     ForumCommentsListResponse,
+    ForumCommunityCreateRequest,
+    ForumCommunityListResponse,
+    ForumCommunityPublic,
     ForumPostAttachmentPublic,
     ForumPostCommentCreateRequest,
     ForumPostCommentAttachmentPublic,
@@ -26,6 +30,7 @@ from cozystudy.app.presentation.schemas.forum import (
     ForumPostCreateRequest,
     ForumPostListResponse,
     ForumPostPublic,
+    ForumVoteRequest,
 )
 from cozystudy.app.shared.exceptions import ConflictError, NotFoundError, ValidationError
 from cozystudy.app.shared.logging import get_logger
@@ -54,10 +59,28 @@ async def _read_upload_limited(upload: UploadFile, *, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
+def _community_to_public(community) -> ForumCommunityPublic:
+    """Build ForumCommunityPublic from ORM model."""
+    return ForumCommunityPublic(
+        id=community.id,
+        name=community.name,
+        slug=community.slug,
+        description=community.description,
+        owner_id=community.owner_id,
+        created_at=community.created_at,
+        updated_at=community.updated_at,
+        owner=(
+            {"id": community.owner.id, "username": community.owner.username}
+            if community.owner
+            else None
+        ),
+    )
+
+
 def _to_public(
     post,
     *,
-    liked_by_user: bool = False,
+    user_vote: int = 0,
     attachments: list | None = None,
     comments: list | None = None,
 ) -> ForumPostPublic:
@@ -67,6 +90,10 @@ def _to_public(
     if content is None and post.note is not None:
         content = post.note.content
 
+    community = None
+    if getattr(post, "community", None) is not None:
+        community = _community_to_public(post.community)
+
     return ForumPostPublic(
         id=post.id,
         note_id=post.note_id,
@@ -75,8 +102,11 @@ def _to_public(
         content=content,
         excerpt=post.excerpt,
         category=post.category,
+        community_id=getattr(post, "community_id", None),
+        community=community,
         view_count=post.view_count,
-        like_count=post.like_count,
+        score=getattr(post, "score", 0),
+        user_vote=user_vote,
         comment_count=post.comment_count,
         created_at=post.created_at,
         updated_at=post.updated_at,
@@ -85,13 +115,12 @@ def _to_public(
             if post.author
             else None
         ),
-        liked_by_user=liked_by_user,
         attachments=[ForumPostAttachmentPublic.model_validate(a) for a in (attachments or [])],
         comments=comments or [],
     )
 
 
-def _comment_to_public(comment, *, liked_by_user: bool = False) -> ForumPostCommentPublic:
+def _comment_to_public(comment, *, user_vote: int = 0) -> ForumPostCommentPublic:
     """Build ForumPostCommentPublic from ORM model."""
     return ForumPostCommentPublic(
         id=comment.id,
@@ -99,7 +128,8 @@ def _comment_to_public(comment, *, liked_by_user: bool = False) -> ForumPostComm
         parent_comment_id=comment.parent_comment_id,
         author_id=comment.author_id,
         content=comment.content,
-        like_count=comment.like_count,
+        score=getattr(comment, "score", 0),
+        user_vote=user_vote,
         created_at=comment.created_at,
         updated_at=comment.updated_at,
         author=(
@@ -107,12 +137,76 @@ def _comment_to_public(comment, *, liked_by_user: bool = False) -> ForumPostComm
             if comment.author
             else None
         ),
-        liked_by_user=liked_by_user,
         attachments=[
             ForumPostCommentAttachmentPublic.model_validate(a)
             for a in (comment.attachments or [])
         ],
     )
+
+
+# ------------------------------------------------------------------
+# Communities
+# ------------------------------------------------------------------
+
+@router.get("/communities", response_model=ForumCommunityListResponse)
+async def list_forum_communities(
+    search: str | None = Query(None, max_length=100),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> ForumCommunityListResponse:
+    """
+    List forum communities with optional search.
+    """
+    repo = ForumCommunityRepository(session)
+    communities = await repo.list_communities(limit=limit, offset=offset, search=search)
+    return ForumCommunityListResponse(items=[_community_to_public(c) for c in communities])
+
+
+@router.post("/communities", response_model=ForumCommunityPublic)
+async def create_forum_community(
+    req: ForumCommunityCreateRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> ForumCommunityPublic:
+    """
+    Create a forum community. Slug must be unique and URL-safe.
+    """
+    repo = ForumCommunityRepository(session)
+    slug = req.slug.strip().lower()
+    if not slug.replace("-", "").replace("_", "").isalnum():
+        raise ValidationError(
+            code="invalid_slug",
+            message="Slug must be alphanumeric with hyphens or underscores only.",
+            http_status=400,
+        )
+    if await repo.slug_exists(slug):
+        raise ConflictError(
+            code="slug_taken",
+            message="A community with this slug already exists.",
+            http_status=409,
+        )
+    community = await repo.create(name=req.name.strip(), slug=slug, description=req.description.strip() or None, owner_id=current_user.id)
+    await session.commit()
+    refreshed = await repo.get_by_slug(slug)
+    return _community_to_public(refreshed or community)
+
+
+@router.get("/communities/{slug}", response_model=ForumCommunityPublic)
+async def get_forum_community(
+    slug: str,
+    session: AsyncSession = Depends(get_session),
+    current_user=Depends(get_current_user),
+) -> ForumCommunityPublic:
+    """
+    Get a forum community by slug.
+    """
+    repo = ForumCommunityRepository(session)
+    community = await repo.get_by_slug(slug)
+    if community is None:
+        raise NotFoundError(code="community_not_found", message="Community not found.", http_status=404)
+    return _community_to_public(community)
 
 
 # ------------------------------------------------------------------
@@ -124,28 +218,33 @@ async def list_forum_posts(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
     category: str | None = Query(None, max_length=50),
+    community_id: UUID | None = Query(None),
+    community_slug: str | None = Query(None, max_length=100),
+    sort: str = Query("new", regex="^(new|top|hot)$"),
+    top_time: str | None = Query(None, regex="^(day|week|month|all)$"),
+    q: str | None = Query(None, max_length=200),
     session: AsyncSession = Depends(get_session),
     current_user=Depends(get_current_user),
 ) -> ForumPostListResponse:
     """
-    List forum posts with pagination and optional category filter.
-
-    Args:
-        limit: Max results.
-        offset: Offset.
-        category: Optional category filter.
-        session: DB session.
-        current_user: Current user.
-
-    Returns:
-        ForumPostListResponse: Posts list.
+    List forum posts with pagination, optional filters and sort (new/top/hot).
     """
     repo = ForumRepository(session)
-    posts, total = await repo.list_posts(limit=limit, offset=offset, category=category)
+    search = q.strip() if (q and q.strip()) else None
+    posts, total = await repo.list_posts(
+        limit=limit,
+        offset=offset,
+        category=category,
+        community_id=community_id,
+        community_slug=community_slug,
+        sort=sort,
+        search=search,
+        top_time=top_time if sort == "top" else None,
+    )
     items = []
     for post in posts:
-        liked = await repo.user_liked(post.id, current_user.id)
-        items.append(_to_public(post, liked_by_user=liked))
+        user_vote = await repo.get_user_post_vote(post.id, current_user.id)
+        items.append(_to_public(post, user_vote=user_vote))
     return ForumPostListResponse(items=items, total=total)
 
 
@@ -186,6 +285,7 @@ async def create_forum_post(
             title=InputSanitizer.sanitize_markdown(req.title),
             excerpt=InputSanitizer.sanitize_markdown(req.excerpt) if req.excerpt else None,
             category=req.category,
+            community_id=req.community_id,
         )
     else:
         # Standalone post
@@ -195,6 +295,7 @@ async def create_forum_post(
             content=InputSanitizer.sanitize_markdown(req.content or "") if req.content else None,
             excerpt=InputSanitizer.sanitize_markdown(req.excerpt) if req.excerpt else None,
             category=req.category,
+            community_id=req.community_id,
         )
 
     await session.commit()
@@ -226,20 +327,21 @@ async def get_forum_post(
         load_note=True,
         load_attachments=True,
         load_comments=True,
+        load_community=True,
     )
     if post is None:
         raise NotFoundError(code="post_not_found", message="Forum post not found.", http_status=404)
-    liked = await repo.user_liked(post.id, current_user.id)
+    user_vote = await repo.get_user_post_vote(post.id, current_user.id)
 
-    # Build comment public list with like status
+    # Build comment public list with vote status
     comment_items: list[ForumPostCommentPublic] = []
     for c in (post.comments or []):
-        c_liked = await repo.user_liked_comment(c.id, current_user.id)
-        comment_items.append(_comment_to_public(c, liked_by_user=c_liked))
+        c_vote = await repo.get_user_comment_vote(c.id, current_user.id)
+        comment_items.append(_comment_to_public(c, user_vote=c_vote))
 
     return _to_public(
         post,
-        liked_by_user=liked,
+        user_vote=user_vote,
         attachments=post.attachments or [],
         comments=comment_items,
     )
@@ -282,30 +384,23 @@ async def delete_forum_post(
     return {"status": "deleted"}
 
 
-@router.post("/{post_id}/like", response_model=dict)
-async def toggle_forum_like(
+@router.post("/{post_id}/vote", response_model=dict)
+async def set_forum_post_vote(
     post_id: UUID,
+    req: ForumVoteRequest,
     session: AsyncSession = Depends(get_session),
     current_user=Depends(get_current_user),
 ) -> dict:
     """
-    Toggle like on a forum post.
-
-    Args:
-        post_id: Post UUID.
-        session: DB session.
-        current_user: Current user.
-
-    Returns:
-        dict: { liked: bool }
+    Set or remove vote on a forum post (value: 1 upvote, -1 downvote, 0 remove).
     """
     repo = ForumRepository(session)
     post = await repo.get_by_id(post_id, load_note=False)
     if post is None:
         raise NotFoundError(code="post_not_found", message="Forum post not found.", http_status=404)
-    liked = await repo.toggle_like(post_id, current_user.id)
+    await repo.set_post_vote(post_id, current_user.id, req.value)
     await session.commit()
-    return {"liked": liked}
+    return {"value": req.value}
 
 
 # ------------------------------------------------------------------
@@ -411,8 +506,8 @@ async def list_forum_comments(
     comments, total = await repo.list_comments(post_id, limit=limit, offset=offset)
     items = []
     for c in comments:
-        liked = await repo.user_liked_comment(c.id, current_user.id)
-        items.append(_comment_to_public(c, liked_by_user=liked))
+        user_vote = await repo.get_user_comment_vote(c.id, current_user.id)
+        items.append(_comment_to_public(c, user_vote=user_vote))
     return ForumCommentsListResponse(items=items, total=total)
 
 
@@ -458,30 +553,27 @@ async def create_forum_comment(
             message="Comment not found after creation.",
             http_status=404,
         )
-    return _comment_to_public(loaded_comment)
+    user_vote = await repo.get_user_comment_vote(loaded_comment.id, current_user.id)
+    return _comment_to_public(loaded_comment, user_vote=user_vote)
 
 
-@router.post("/comments/{comment_id}/like", response_model=dict)
-async def toggle_comment_like(
+@router.post("/comments/{comment_id}/vote", response_model=dict)
+async def set_comment_vote(
     comment_id: UUID,
+    req: ForumVoteRequest,
     session: AsyncSession = Depends(get_session),
     current_user=Depends(get_current_user),
 ) -> dict:
     """
-    Toggle like on a comment.
-
-    Args:
-        comment_id: Comment UUID.
-        session: DB session.
-        current_user: Current user.
-
-    Returns:
-        dict: { liked: bool }
+    Set or remove vote on a comment (value: 1 upvote, -1 downvote, 0 remove).
     """
     repo = ForumRepository(session)
-    liked = await repo.toggle_comment_like(comment_id, current_user.id)
+    comment = await repo.get_comment_by_id(comment_id)
+    if comment is None:
+        raise NotFoundError(code="comment_not_found", message="Comment not found.", http_status=404)
+    await repo.set_comment_vote(comment_id, current_user.id, req.value)
     await session.commit()
-    return {"liked": liked}
+    return {"value": req.value}
 
 
 @router.post("/comments/{comment_id}/attachments", response_model=ForumPostCommentAttachmentPublic)

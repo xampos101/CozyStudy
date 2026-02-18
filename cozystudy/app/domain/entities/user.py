@@ -25,6 +25,7 @@ class User:
         password_hash: Hashed password (never store raw password).
         full_name: Optional display name.
         avatar_url: Optional avatar URL.
+        bio: Optional short biography.
         is_active: Active flag.
         is_verified: Verification flag.
         created_at: Creation timestamp.
@@ -38,6 +39,7 @@ class User:
     password_hash: str
     full_name: str | None = None
     avatar_url: str | None = None
+    bio: str | None = None
     is_active: bool = True
     is_verified: bool = False
     created_at: datetime | None = None

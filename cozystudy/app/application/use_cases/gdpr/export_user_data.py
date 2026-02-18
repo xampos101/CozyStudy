@@ -54,6 +54,7 @@ async def export_user_data(session: AsyncSession, *, user_id: uuid.UUID) -> dict
             "username": user.username,
             "full_name": user.full_name,
             "avatar_url": user.avatar_url,
+            "bio": user.bio,
             "is_active": user.is_active,
             "is_verified": user.is_verified,
             "created_at": user.created_at.isoformat(),

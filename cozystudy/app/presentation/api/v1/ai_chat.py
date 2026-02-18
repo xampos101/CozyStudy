@@ -323,7 +323,7 @@ async def _index_pdf_background_chat(attachment_id: UUID, pdf_path: str) -> None
         attachment_id: Attachment UUID.
         pdf_path: Absolute path to the uploaded PDF file.
     """
-    _log.info("rag_indexing_started_chat", attachment_id=str(attachment_id))
+    _log.info("rag_indexing_started_chat attachment_id=%s", str(attachment_id))
 
     try:
         from cozystudy.app.application.services.rag_service import RAGService
@@ -350,12 +350,12 @@ async def _index_pdf_background_chat(attachment_id: UUID, pdf_path: str) -> None
             await session.commit()
 
         if result["success"]:
-            _log.info("rag_indexing_completed_chat", attachment_id=str(attachment_id), chunks=result["chunk_count"])
+            _log.info("rag_indexing_completed_chat attachment_id=%s chunks=%s", str(attachment_id), result["chunk_count"])
         else:
-            _log.error("rag_indexing_failed_chat", attachment_id=str(attachment_id), error=result["error"])
+            _log.error("rag_indexing_failed_chat attachment_id=%s error=%s", str(attachment_id), result["error"])
 
     except Exception as e:
-        _log.exception("rag_indexing_exception_chat", attachment_id=str(attachment_id))
+        _log.exception("rag_indexing_exception_chat attachment_id=%s", str(attachment_id))
 
         try:
             async with SESSIONMAKER() as session:
@@ -367,14 +367,14 @@ async def _index_pdf_background_chat(attachment_id: UUID, pdf_path: str) -> None
                 )
                 await session.commit()
         except Exception:
-            _log.exception("rag_db_update_failed_chat", attachment_id=str(attachment_id))
+            _log.exception("rag_db_update_failed_chat attachment_id=%s", str(attachment_id))
 
 
 async def _notebooklm_ingest_background_chat(file_path: str) -> None:
     """Background task to ingest uploaded files into NotebookLM pipeline."""
     try:
         await NotebookLMProxyService().process_file(file_path)
-        _log.info("notebooklm_ingest_completed_chat", file_path=file_path)
+        _log.info("notebooklm_ingest_completed_chat file_path=%s", file_path)
     except Exception:
-        _log.exception("notebooklm_ingest_failed_chat", file_path=file_path)
+        _log.exception("notebooklm_ingest_failed_chat file_path=%s", file_path)
 

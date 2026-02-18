@@ -7,7 +7,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, SmallInteger, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -35,26 +35,30 @@ class ForumPostModel(Base):
     is_encrypted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", index=True)
     excerpt: Mapped[str | None] = mapped_column(Text, nullable=True)
     category: Mapped[str] = mapped_column(String(50), nullable=False, server_default="general", index=True)
+    community_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("forum_communities.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     view_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
-    like_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    score: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     comment_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     note = relationship("NoteModel", foreign_keys=[note_id], lazy="joined")
     author = relationship("UserModel", lazy="joined")
-    likes = relationship("ForumPostLikeModel", back_populates="post", cascade="all, delete-orphan")
+    community = relationship("ForumCommunityModel", back_populates="posts", lazy="joined")
+    votes = relationship("ForumPostVoteModel", back_populates="post", cascade="all, delete-orphan")
     attachments = relationship("ForumPostAttachmentModel", back_populates="post", cascade="all, delete-orphan")
     comments = relationship("ForumPostCommentModel", back_populates="post", cascade="all, delete-orphan")
 
 
-class ForumPostLikeModel(Base):
+class ForumPostVoteModel(Base):
     """
-    SQLAlchemy model for `forum_post_likes`.
+    SQLAlchemy model for `forum_post_votes` (upvote/downvote).
     """
 
-    __tablename__ = "forum_post_likes"
-    __table_args__ = (UniqueConstraint("post_id", "user_id", name="uq_forum_post_likes_post_user"),)
+    __tablename__ = "forum_post_votes"
+    __table_args__ = (UniqueConstraint("post_id", "user_id", name="uq_forum_post_votes_post_user"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     post_id: Mapped[uuid.UUID] = mapped_column(
@@ -63,9 +67,10 @@ class ForumPostLikeModel(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    value: Mapped[int] = mapped_column(SmallInteger, nullable=False)  # 1 or -1
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
-    post = relationship("ForumPostModel", back_populates="likes")
+    post = relationship("ForumPostModel", back_populates="votes")
     user = relationship("UserModel", lazy="joined")
 
 
@@ -109,7 +114,7 @@ class ForumPostCommentModel(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     content_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     is_encrypted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", index=True)
-    like_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    score: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -125,7 +130,7 @@ class ForumPostCommentModel(Base):
         cascade="all, delete-orphan",
     )
     author = relationship("UserModel", lazy="joined")
-    likes = relationship("ForumPostCommentLikeModel", back_populates="comment", cascade="all, delete-orphan")
+    votes = relationship("ForumPostCommentVoteModel", back_populates="comment", cascade="all, delete-orphan")
     attachments = relationship(
         "ForumPostCommentAttachmentModel",
         back_populates="comment",
@@ -153,13 +158,13 @@ class ForumPostCommentAttachmentModel(Base):
     comment = relationship("ForumPostCommentModel", back_populates="attachments")
 
 
-class ForumPostCommentLikeModel(Base):
+class ForumPostCommentVoteModel(Base):
     """
-    SQLAlchemy model for `forum_post_comment_likes`.
+    SQLAlchemy model for `forum_post_comment_votes` (upvote/downvote).
     """
 
-    __tablename__ = "forum_post_comment_likes"
-    __table_args__ = (UniqueConstraint("comment_id", "user_id", name="uq_forum_comment_likes_comment_user"),)
+    __tablename__ = "forum_post_comment_votes"
+    __table_args__ = (UniqueConstraint("comment_id", "user_id", name="uq_forum_comment_votes_comment_user"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     comment_id: Mapped[uuid.UUID] = mapped_column(
@@ -168,7 +173,8 @@ class ForumPostCommentLikeModel(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    value: Mapped[int] = mapped_column(SmallInteger, nullable=False)  # 1 or -1
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
-    comment = relationship("ForumPostCommentModel", back_populates="likes")
+    comment = relationship("ForumPostCommentModel", back_populates="votes")
     user = relationship("UserModel", lazy="joined")

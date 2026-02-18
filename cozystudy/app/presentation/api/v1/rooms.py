@@ -20,15 +20,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from cozystudy.app.application.services.file_validator import MAX_FILE_SIZE_BYTES, validate_upload
 from cozystudy.app.application.services.notebooklm_proxy_service import NotebookLMProxyService
-from cozystudy.app.application.services.podcast_tts_service import generate_single_voice_mp3
+from cozystudy.app.application.services.podcast_tts_service import (
+    generate_podcast_mp3,
+    generate_single_voice_mp3,
+    strip_speaker_labels,
+)
 from cozystudy.app.config import get_settings
 from cozystudy.app.domain.value_objects.room_code import RoomCode
 from cozystudy.app.infrastructure.database.base import get_session
 from cozystudy.app.infrastructure.database.repositories.room_chat_repository import RoomChatRepository
 from cozystudy.app.infrastructure.database.repositories.room_knowledge_repository import RoomKnowledgeRepository
 from cozystudy.app.infrastructure.database.repositories.room_repository import RoomRepository
+from cozystudy.app.infrastructure.websocket.room_manager import room_manager
 from cozystudy.app.infrastructure.external.storage.file_storage import LocalFileStorage
 from cozystudy.app.infrastructure.security.audit_logger import AuditLogger
+from cozystudy.app.infrastructure.security.password_handler import hash_password, verify_password
 from cozystudy.app.infrastructure.security.input_sanitizer import InputSanitizer
 from cozystudy.app.infrastructure.external.ai.openai_client import LLMMessage, OpenAICompatibleClient
 from cozystudy.app.presentation.middleware.auth_middleware import get_current_user
@@ -39,6 +45,7 @@ from cozystudy.app.presentation.schemas.ai import (
     RoomAIArtifactsListResponse,
     RoomAIChatRequest,
     RoomAIChatResponse,
+    RoomAIPodcastSaveRequest,
     RoomAICitation,
     RoomKnowledgeSourcePublic,
     RoomKnowledgeSourcesListResponse,
@@ -55,6 +62,7 @@ from cozystudy.app.presentation.schemas.room import (
     RoomPublic,
     RoomsListResponse,
 )
+from cozystudy.app.infrastructure.database.models.study_room import StudyRoomModel
 from cozystudy.app.infrastructure.database.models.user import UserModel
 from cozystudy.app.application.use_cases.ai.chat_with_room_knowledge import chat_with_room_knowledge
 from cozystudy.app.infrastructure.database.repositories.ai_chat_repository import AIChatRepository
@@ -99,6 +107,7 @@ def _parse_flashcards_json(raw: str) -> dict | None:
     """
     Parse LLM output into normalized flashcards JSON.
     Handles markdown code fences (```json ... ```), wrapper objects, and list/object shapes.
+    Fallback: extract first JSON array [...] or object {...} from the raw string and parse.
     """
     text = raw.strip()
     if not text:
@@ -113,7 +122,17 @@ def _parse_flashcards_json(raw: str) -> dict | None:
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        return None
+        # Fallback: find first [...] or {...} in the string and parse that
+        for pattern in (r"\[[\s\S]*\]", r"\{[\s\S]*\}"):
+            match = re.search(pattern, text)
+            if match:
+                try:
+                    parsed = json.loads(match.group(0))
+                    break
+                except json.JSONDecodeError:
+                    continue
+        else:
+            return None
     cards: list[dict] = []
     if isinstance(parsed, list):
         cards = parsed
@@ -147,7 +166,7 @@ def _generate_room_code() -> str:
 
 
 def _room_to_public(room, participants: list | None = None) -> RoomPublic:
-    """Convert room model to RoomPublic with participants."""
+    """Convert room model to RoomPublic with participants and optional owner_username."""
     part_list: list[RoomParticipantPublic] = []
     if participants is not None:
         for m in participants:
@@ -169,9 +188,13 @@ def _room_to_public(room, participants: list | None = None) -> RoomPublic:
                     is_online=bool(m.is_online),
                 )
             )
+    owner_username: str | None = None
+    if hasattr(room, "owner") and room.owner is not None:
+        owner_username = getattr(room.owner, "username", None)
     return RoomPublic(
         id=room.id,
         owner_id=room.owner_id,
+        owner_username=owner_username,
         name=room.name,
         description=room.description,
         max_participants=room.max_participants,
@@ -183,6 +206,13 @@ def _room_to_public(room, participants: list | None = None) -> RoomPublic:
         created_at=room.created_at,
         participants=part_list,
     )
+
+
+async def _room_to_public_with_online(room) -> RoomPublic:
+    """Convert room to RoomPublic and set online_count from WebSocket connections."""
+    public = _room_to_public(room)
+    count = await room_manager.connections.get_connection_count(room.id)
+    return public.model_copy(update={"online_count": count})
 
 
 @router.post("", response_model=RoomPublic)
@@ -213,6 +243,10 @@ async def create_room(
             http_status=500,
         )
 
+    password_hash: str | None = None
+    if not req.is_public and req.password and req.password.strip():
+        password_hash = hash_password(req.password)
+
     room = await repo.create_room(
         owner_id=current_user.id,
         name=req.name,
@@ -222,11 +256,12 @@ async def create_room(
         room_code=room_code,
         study_duration_minutes=req.study_duration_minutes,
         break_duration_minutes=req.break_duration_minutes,
+        password_hash=password_hash,
     )
     await repo.add_member(room.id, current_user.id, role="owner")
     await session.commit()
     room = await repo.get_by_id(room.id)
-    return _room_to_public(room)
+    return await _room_to_public_with_online(room)
 
 
 @router.delete("/{room_id}", status_code=204)
@@ -300,21 +335,71 @@ async def update_room(
     )
     await session.commit()
     room = await repo.get_by_id(room_id)
-    return _room_to_public(room)
+    return await _room_to_public_with_online(room)
 
 
 @router.get("/discover", response_model=RoomsListResponse)
 async def discover_rooms(
     session: AsyncSession = Depends(get_session),
     current_user: UserModel = Depends(get_current_user),
-    limit: int = 20,
+    limit: int = Query(default=20, ge=1, le=100),
+    min_online: int = Query(default=0, ge=0, le=100),
+    search: str | None = Query(default=None, max_length=100),
+    is_public: bool | None = Query(default=None),
+    study_duration_minutes: int | None = Query(default=None, ge=1, le=180),
+    break_duration_minutes: int | None = Query(default=None, ge=1, le=60),
+    max_participants: int | None = Query(default=None, ge=2, le=50),
 ) -> RoomsListResponse:
     """
-    List public rooms the user is not a member of (for discovery).
+    List rooms for discovery. By default returns public rooms the user is not in.
+    With min_online >= 1 returns only active rooms. Optional filters: search (room name or owner username),
+    is_public, study/break duration, max_participants. Private rooms appear only if the user is a member.
     """
     repo = RoomRepository(session)
-    rooms = await repo.list_public_discover(exclude_user_id=current_user.id, limit=limit)
-    items = [_room_to_public(r) for r in rooms]
+    # (a) Public rooms the user is not a member of (with optional filters)
+    public_rooms = await repo.list_public_discover_filtered(
+        exclude_user_id=current_user.id,
+        limit=100,
+        search=search.strip() if search and search.strip() else None,
+        study_duration_minutes=study_duration_minutes,
+        break_duration_minutes=break_duration_minutes,
+        max_participants=max_participants,
+    )
+    # (b) Rooms the user is a member of (for including active private rooms in "show all")
+    my_rooms = await repo.list_by_user(current_user.id, limit=100, offset=0)
+    my_room_ids = {r.id for r in my_rooms}
+    public_room_ids = {r.id for r in public_rooms}
+    # Build candidate list: public discover + my rooms not already in public list (e.g. private)
+    candidates: list[StudyRoomModel] = list(public_rooms)
+    for r in my_rooms:
+        if r.id not in public_room_ids:
+            candidates.append(r)
+    # Get online counts
+    counts = await asyncio.gather(
+        *[room_manager.connections.get_connection_count(r.id) for r in candidates]
+    )
+    # Build (room, count) and filter by min_online
+    with_count = [(r, c) for r, c in zip(candidates, counts) if c >= min_online]
+    # Apply is_public filter: True = only public, False = only private (and must be member), None = both
+    if is_public is True:
+        with_count = [(r, c) for r, c in with_count if r.is_public]
+    elif is_public is False:
+        with_count = [(r, c) for r, c in with_count if not r.is_public and r.id in my_room_ids]
+    # Deduplicate by room id (keep first occurrence)
+    seen: set[UUID] = set()
+    deduped: list[tuple[StudyRoomModel, int]] = []
+    for r, c in with_count:
+        if r.id not in seen:
+            seen.add(r.id)
+            deduped.append((r, c))
+    # Sort by online count descending
+    deduped.sort(key=lambda x: -x[1])
+    # Limit
+    deduped = deduped[:limit]
+    items = [
+        _room_to_public(r).model_copy(update={"online_count": c})
+        for r, c in deduped
+    ]
     return RoomsListResponse(items=items)
 
 
@@ -343,6 +428,7 @@ async def get_room_preview(
             message="Use the full room endpoint for members.",
             http_status=404,
         )
+    online_count = await room_manager.connections.get_connection_count(room.id)
     return RoomPreviewPublic(
         id=room.id,
         name=room.name,
@@ -354,6 +440,7 @@ async def get_room_preview(
         study_duration_minutes=room.session_duration_minutes,
         break_duration_minutes=room.break_duration_minutes,
         background_image_url=room.background_image_url,
+        online_count=online_count,
     )
 
 
@@ -384,7 +471,7 @@ async def join_room_by_id(
     already_member = await repo.is_member(room.id, current_user.id)
     if already_member:
         room = await repo.get_by_id(room_id)
-        return _room_to_public(room)
+        return await _room_to_public_with_online(room)
     member_count = len(room.members)
     if member_count >= room.max_participants:
         raise ConflictError(
@@ -395,7 +482,7 @@ async def join_room_by_id(
     await repo.add_member(room.id, current_user.id, role="member")
     await session.commit()
     room = await repo.get_by_id(room.id)
-    return _room_to_public(room)
+    return await _room_to_public_with_online(room)
 
 
 @router.get("", response_model=RoomsListResponse)
@@ -408,7 +495,13 @@ async def list_rooms(
     """
     repo = RoomRepository(session)
     rooms = await repo.list_by_user(current_user.id, limit=50, offset=0)
-    items = [_room_to_public(r) for r in rooms]
+    counts = await asyncio.gather(
+        *[room_manager.connections.get_connection_count(r.id) for r in rooms]
+    )
+    items = [
+        _room_to_public(r).model_copy(update={"online_count": c})
+        for r, c in zip(rooms, counts)
+    ]
     return RoomsListResponse(items=items)
 
 
@@ -440,10 +533,24 @@ async def join_room(
             http_status=404,
         )
 
+    if not room.is_public:
+        if not (req.password and req.password.strip()):
+            raise ForbiddenError(
+                code="password_required",
+                message="Password required to join this room.",
+                http_status=403,
+            )
+        if not room.password_hash or not verify_password(req.password, room.password_hash):
+            raise ForbiddenError(
+                code="wrong_password",
+                message="Wrong password.",
+                http_status=403,
+            )
+
     already_member = await repo.is_member(room.id, current_user.id)
     if already_member:
         room = await repo.get_by_code(room_code_raw)
-        return _room_to_public(room)
+        return await _room_to_public_with_online(room)
 
     member_count = len(room.members)
     if member_count >= room.max_participants:
@@ -456,7 +563,7 @@ async def join_room(
     await repo.add_member(room.id, current_user.id, role="member")
     await session.commit()
     room = await repo.get_by_id(room.id)
-    return _room_to_public(room)
+    return await _room_to_public_with_online(room)
 
 
 @router.get("/{room_id}/chat", response_model=RoomChatListResponse)
@@ -549,7 +656,7 @@ async def get_room(
             http_status=404,
         )
 
-    return _room_to_public(room)
+    return await _room_to_public_with_online(room)
 
 
 @router.post("/{room_id}/background", response_model=RoomPublic)
@@ -595,7 +702,7 @@ async def upload_room_background(
     await repo.update_room(room, background_image_url=stored.relative_path)
     await session.commit()
     refreshed = await repo.get_by_id(room_id)
-    return _room_to_public(refreshed)
+    return await _room_to_public_with_online(refreshed)
 
 
 @router.post("/{room_id}/ai/sources/upload", response_model=RoomKnowledgeSourcePublic)
@@ -692,61 +799,92 @@ async def room_ai_chat(
         raise NotFoundError(code="room_not_found", message="Room not found.", http_status=404)
     settings = get_settings()
     if settings.notebooklm_enabled:
+        repo = AIChatRepository(session)
+        thread = None
+        if req.thread_id is not None:
+            thread = await repo.get_room_session(req.thread_id, room_id)
+            if thread is None:
+                raise NotFoundError(code="room_ai_thread_not_found", message="Thread not found.", http_status=404)
+            if thread.scope == "personal" and thread.user_id != current_user.id:
+                raise NotFoundError(code="room_ai_thread_not_found", message="Thread not found.", http_status=404)
+        else:
+            thread = await repo.create_session(
+                user_id=current_user.id,
+                note_id=None,
+                title=req.question[:80],
+                model_name="notebooklm-proxy",
+                room_id=room_id,
+                scope=req.scope,
+            )
+
+        thread.updated_at = datetime.now(UTC).replace(tzinfo=None)
         try:
-            repo = AIChatRepository(session)
-            thread = None
-            if req.thread_id is not None:
-                thread = await repo.get_room_session(req.thread_id, room_id)
-                if thread is None:
-                    raise NotFoundError(code="room_ai_thread_not_found", message="Thread not found.", http_status=404)
-                if thread.scope == "personal" and thread.user_id != current_user.id:
-                    raise NotFoundError(code="room_ai_thread_not_found", message="Thread not found.", http_status=404)
-            else:
-                thread = await repo.create_session(
-                    user_id=current_user.id,
-                    note_id=None,
-                    title=req.question[:80],
-                    model_name="notebooklm-proxy",
-                    room_id=room_id,
-                    scope=req.scope,
-                )
-
-            thread.updated_at = datetime.now(UTC).replace(tzinfo=None)
-            await repo.add_message(session_id=thread.id, role="user", content=req.question, tokens_used=None)
             query_result = await NotebookLMProxyService(settings).query(req.question)
-            source_zero = uuid.UUID("00000000-0000-0000-0000-000000000000")
-            citations_payload: list[dict] = []
-            response_citations: list[RoomAICitation] = []
-            for idx, citation in enumerate(query_result["citations"]):
-                payload = {
-                    "source_id": source_zero,
-                    "title": citation.get("title", "NotebookLM Source"),
-                    "chunk_index": idx,
-                    "page_number": None,
-                    "quote": citation.get("quote", ""),
-                }
-                citations_payload.append(payload)
-                response_citations.append(RoomAICitation.model_validate(payload))
-
-            await repo.add_message(
-                session_id=thread.id,
-                role="assistant",
-                content=query_result["answer"],
-                tokens_used=None,
-                citations_json=citations_payload or None,
+        except AppError:
+            raise
+        except OSError as e:
+            _log.warning("notebooklm_unavailable_room_ai room_id=%s: %s", room_id, str(e))
+            thread_id, answer, citations = await chat_with_room_knowledge(
+                session,
+                user_id=current_user.id,
+                room_id=room_id,
+                prompt=req.question,
+                scope=req.scope,
+                chat_session_id=thread.id,
             )
             await AuditLogger(session).log_data_access(
                 user_id=current_user.id,
                 action="room_ai_chat",
                 resource_type="room_ai_thread",
-                resource_id=thread.id,
-                metadata={"room_id": str(room_id), "scope": req.scope, "citations_count": len(response_citations)},
+                resource_id=thread_id,
+                metadata={"room_id": str(room_id), "scope": req.scope, "citations_count": len(citations), "source": "room_sources"},
             )
             await session.commit()
-            return RoomAIChatResponse(thread_id=thread.id, scope=req.scope, answer=query_result["answer"], citations=response_citations)
-        except (AppError, OSError, TimeoutError) as e:
-            _log.warning("notebooklm_fallback_room_ai room_id=%s: %s", room_id, str(e))
-            # Fall through to CozyStudy RAG path below
+            return RoomAIChatResponse(
+                thread_id=thread_id,
+                scope=req.scope,
+                answer=answer,
+                citations=[RoomAICitation.model_validate(c) for c in citations],
+                source="room_sources",
+            )
+
+        await repo.add_message(session_id=thread.id, role="user", content=req.question, tokens_used=None)
+        source_zero = uuid.UUID("00000000-0000-0000-0000-000000000000")
+        citations_payload: list[dict] = []
+        response_citations: list[RoomAICitation] = []
+        for idx, citation in enumerate(query_result["citations"]):
+            payload = {
+                "source_id": source_zero,
+                "title": citation.get("title", "NotebookLM Source"),
+                "chunk_index": idx,
+                "page_number": None,
+                "quote": citation.get("quote", ""),
+            }
+            citations_payload.append(payload)
+            response_citations.append(RoomAICitation.model_validate(payload))
+
+        await repo.add_message(
+            session_id=thread.id,
+            role="assistant",
+            content=query_result["answer"],
+            tokens_used=None,
+            citations_json=citations_payload or None,
+        )
+        await AuditLogger(session).log_data_access(
+            user_id=current_user.id,
+            action="room_ai_chat",
+            resource_type="room_ai_thread",
+            resource_id=thread.id,
+            metadata={"room_id": str(room_id), "scope": req.scope, "citations_count": len(response_citations)},
+        )
+        await session.commit()
+        return RoomAIChatResponse(
+            thread_id=thread.id,
+            scope=req.scope,
+            answer=query_result["answer"],
+            citations=response_citations,
+            source="notebooklm",
+        )
 
     thread_id, answer, citations = await chat_with_room_knowledge(
         session,
@@ -769,6 +907,7 @@ async def room_ai_chat(
         scope=req.scope,
         answer=answer,
         citations=[RoomAICitation.model_validate(c) for c in citations],
+        source="room_sources",
     )
 
 
@@ -828,9 +967,17 @@ async def generate_room_ai_artifact(
     if artifact_type == "study-guide":
         instruction = "Create a concise study guide with sections and key points."
     elif artifact_type == "flashcards":
-        instruction = "Create 12 flashcards as JSON array with fields: question,answer."
+        instruction = (
+            "Create 12 flashcards. Output only a JSON array of objects with keys 'question' and 'answer'. "
+            "No markdown code fences, no other text. Example: [{\"question\": \"...\", \"answer\": \"...\"}]."
+        )
     else:
-        instruction = "Create a short quiz of 10 questions with answers in markdown."
+        instruction = (
+            "Create a short quiz of 10 questions with answers in markdown. "
+            "One question per block: a line starting with '1. ' or '1) ' for the question, "
+            "then exactly one line starting with '**Answer:**' or '**Απάντηση:**' for the answer. "
+            "Do not use other formats."
+        )
 
     client = OpenAICompatibleClient()
     llm = await client.chat_completion(
@@ -884,34 +1031,50 @@ async def generate_room_audio_overview(
     if not chunks_text.strip():
         raise ValidationError(code="no_sources", message="No room sources available.", http_status=400)
 
+    is_podcast_script = getattr(req, "audio_style", None) == "podcast"
+    if is_podcast_script:
+        system_prompt = (
+            "Έγραψε σύντομο σενάριο podcast στα Ελληνικά με βάση τις πηγές. "
+            "Μορφή: συζήτηση 2 ατόμων που συζητούν πάνω στο θέμα. "
+            "Μην δίνουν λύσεις ή οδηγίες· απλά συζήτηση και ανταλλαγή απόψεων και ερωτήσεων. "
+            "Κάθε φράση μια πρόταση ή δύο (όχι μακριές παράγραφους). "
+            "Μην συμπεριλαμβάνεις ετικέτες ομιλητή (π.χ. Ομιλητής 1, Speaker 1)· έξοδος μόνο ο διάλογος, μια φράση ανά γραμμή."
+        )
+    else:
+        system_prompt = (
+            "Create a short podcast-style script in Greek from the provided study sources. "
+            "Do not include speaker labels (e.g. Speaker 1, Εκφωνητής 1); output only the spoken dialogue."
+        )
+
     client = OpenAICompatibleClient()
     llm = await client.chat_completion(
         model=get_settings().llm_default_model,
         messages=[
-            LLMMessage(role="system", content="Create a short podcast-style script in Greek from the provided study sources."),
+            LLMMessage(role="system", content=system_prompt),
             LLMMessage(role="user", content=f"Topic: {req.question}\n\nSources:\n{chunks_text}"),
         ],
     )
-    script = llm.content.strip()
+    script = strip_speaker_labels(llm.content.strip())
     upload_root = Path(get_settings().upload_root_dir).resolve()
     audio_dir = upload_root / "rooms" / str(room_id) / "ai_audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
 
-    try:
-        audio_bytes = await generate_single_voice_mp3(script)
-    except Exception:
-        _log.exception("room_ai_audio_tts_failed room_id=%s user_id=%s", str(room_id), str(current_user.id))
-        raise
-
-    audio_path = audio_dir / f"overview_{uuid.uuid4().hex}_{current_user.id}.mp3"
-    audio_path.write_bytes(audio_bytes)
-    rel_path = str(audio_path.relative_to(upload_root)).replace("\\", "/")
+    rel_path: str | None = None
+    if not is_podcast_script:
+        try:
+            audio_bytes = await generate_single_voice_mp3(script)
+        except Exception:
+            _log.exception("room_ai_audio_tts_failed room_id=%s user_id=%s", str(room_id), str(current_user.id))
+            raise
+        audio_path = audio_dir / f"overview_{uuid.uuid4().hex}_{current_user.id}.mp3"
+        audio_path.write_bytes(audio_bytes)
+        rel_path = str(audio_path.relative_to(upload_root)).replace("\\", "/")
 
     artifact = await knowledge_repo.create_artifact(
         room_id=room_id,
         created_by=current_user.id,
         artifact_type="audio_overview",
-        title=f"audio overview - {req.question[:60]}",
+        title=f"audio overview - {req.question[:60]}" if not is_podcast_script else f"podcast script - {req.question[:60]}",
         content_markdown=script,
         audio_file_path=rel_path,
     )
@@ -921,6 +1084,54 @@ async def generate_room_audio_overview(
         resource_type="room_ai_artifact",
         resource_id=artifact.id,
         metadata={"room_id": str(room_id), "artifact_type": "audio_overview"},
+    )
+    await session.commit()
+    return RoomAIArtifactPublic.model_validate(artifact)
+
+
+@router.post("/{room_id}/ai/podcast", response_model=RoomAIArtifactPublic)
+async def save_room_ai_podcast(
+    room_id: UUID,
+    req: RoomAIPodcastSaveRequest,
+    session: AsyncSession = Depends(get_session),
+    current_user: UserModel = Depends(get_current_user),
+) -> RoomAIArtifactPublic:
+    """
+    Generate podcast MP3 from script and save as room AI artifact (artifact_type=podcast).
+    """
+    room_repo = RoomRepository(session)
+    if not await room_repo.is_member(room_id, current_user.id):
+        raise NotFoundError(code="room_not_found", message="Room not found.", http_status=404)
+
+    try:
+        audio_bytes = await generate_podcast_mp3(req.script)
+    except Exception:
+        _log.exception("room_ai_podcast_tts_failed room_id=%s user_id=%s", str(room_id), str(current_user.id))
+        raise
+
+    upload_root = Path(get_settings().upload_root_dir).resolve()
+    audio_dir = upload_root / "rooms" / str(room_id) / "ai_audio"
+    audio_dir.mkdir(parents=True, exist_ok=True)
+    audio_path = audio_dir / f"podcast_{uuid.uuid4().hex}_{current_user.id}.mp3"
+    audio_path.write_bytes(audio_bytes)
+    rel_path = str(audio_path.relative_to(upload_root)).replace("\\", "/")
+
+    title = (req.title or "Podcast").strip()[:200] or "Podcast"
+    knowledge_repo = RoomKnowledgeRepository(session)
+    artifact = await knowledge_repo.create_artifact(
+        room_id=room_id,
+        created_by=current_user.id,
+        artifact_type="podcast",
+        title=title,
+        content_markdown=req.script,
+        audio_file_path=rel_path,
+    )
+    await AuditLogger(session).log_data_access(
+        user_id=current_user.id,
+        action="room_ai_podcast_save",
+        resource_type="room_ai_artifact",
+        resource_id=artifact.id,
+        metadata={"room_id": str(room_id), "artifact_type": "podcast"},
     )
     await session.commit()
     return RoomAIArtifactPublic.model_validate(artifact)

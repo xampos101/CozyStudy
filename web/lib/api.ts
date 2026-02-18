@@ -167,6 +167,7 @@ export interface UserPublic {
   username: string;
   full_name: string | null;
   avatar_url: string | null;
+  bio?: string | null;
   is_active: boolean;
   is_verified: boolean;
   created_at: string;
@@ -299,6 +300,60 @@ export async function getMe(): Promise<UserPublic> {
   return request<UserPublic>("/api/v1/users/me");
 }
 
+export interface UserProfileUpdatePayload {
+  full_name?: string | null;
+  bio?: string | null;
+}
+
+export async function updateMeProfile(payload: UserProfileUpdatePayload): Promise<UserPublic> {
+  return request<UserPublic>("/api/v1/users/me", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function uploadMeAvatar(file: File): Promise<UserPublic> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await uploadWithAuthRetry("/api/v1/users/me/avatar", formData);
+  const data = (await res.json().catch(() => ({}))) as UserPublic | ApiError;
+  if (!res.ok) {
+    throw new Error((data as ApiError)?.error?.message ?? `Upload failed: ${res.status}`);
+  }
+  return data as UserPublic;
+}
+
+export interface UserStatsPublic {
+  current_streak: number;
+  longest_streak: number;
+  total_completed_pomodoros: number;
+  pet_stage: string;
+}
+
+export async function getMeStats(): Promise<UserStatsPublic> {
+  return request<UserStatsPublic>("/api/v1/users/me/stats");
+}
+
+export interface PomodoroCompletionPayload {
+  started_at: string;
+  duration_minutes: number;
+  session_type?: "pomodoro";
+  room_id?: string | null;
+}
+
+export async function recordPomodoroCompletion(
+  payload: PomodoroCompletionPayload
+): Promise<UserStatsPublic> {
+  return request<UserStatsPublic>("/api/v1/users/me/pomodoro-complete", {
+    method: "POST",
+    body: JSON.stringify({
+      ...payload,
+      session_type: payload.session_type ?? "pomodoro",
+      room_id: payload.room_id ?? null,
+    }),
+  });
+}
+
 export async function logout(): Promise<{ status: string }> {
   return request<{ status: string }>("/api/v1/auth/logout", {
     method: "POST",
@@ -306,6 +361,168 @@ export async function logout(): Promise<{ status: string }> {
   });
 }
 
+// --- Friends ---
+export interface UserSummary {
+  id: string;
+  username: string;
+  full_name?: string | null;
+  avatar_url?: string | null;
+}
+
+export interface FriendPublic {
+  user: UserSummary;
+  online: boolean;
+}
+
+export interface FriendRequestPublic {
+  id: string;
+  sender_id: string;
+  receiver_id: string;
+  status: string;
+  created_at: string;
+  sender?: UserSummary | null;
+  receiver?: UserSummary | null;
+}
+
+export async function searchUsers(q: string, limit = 20): Promise<UserSummary[]> {
+  const params = new URLSearchParams({ q: q.trim(), limit: String(limit) });
+  return request<UserSummary[]>(`/api/v1/users/search?${params}`);
+}
+
+export async function listFriends(): Promise<FriendPublic[]> {
+  const res = await request<{ items: FriendPublic[] }>("/api/v1/friends");
+  return res.items ?? [];
+}
+
+export async function listFriendRequests(direction: "incoming" | "outgoing" | "all" = "incoming"): Promise<FriendRequestPublic[]> {
+  const res = await request<{ items: FriendRequestPublic[] }>(`/api/v1/friends/requests?direction=${direction}`);
+  return res.items ?? [];
+}
+
+export async function sendFriendRequest(receiverId: string): Promise<FriendRequestPublic> {
+  return request<FriendRequestPublic>("/api/v1/friends/requests", {
+    method: "POST",
+    body: JSON.stringify({ receiver_id: receiverId }),
+  });
+}
+
+export async function acceptFriendRequest(requestId: string): Promise<FriendRequestPublic> {
+  return request<FriendRequestPublic>(`/api/v1/friends/requests/${requestId}/accept`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+export async function rejectFriendRequest(requestId: string): Promise<FriendRequestPublic> {
+  return request<FriendRequestPublic>(`/api/v1/friends/requests/${requestId}/reject`, {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+}
+
+// --- Conversations (DMs and group chats) ---
+export interface ConversationParticipantPublic {
+  user_id: string;
+  role: string;
+  user?: UserSummary | null;
+}
+
+export interface MessagePublic {
+  id: string;
+  conversation_id: string;
+  sender_id: string;
+  content: string;
+  created_at: string;
+  sender?: UserSummary | null;
+}
+
+export interface ConversationPublic {
+  id: string;
+  type: "dm" | "group";
+  name: string | null;
+  image_url: string | null;
+  created_at: string;
+  updated_at: string;
+  participants: ConversationParticipantPublic[];
+  creator_id: string | null;
+  last_message?: MessagePublic | null;
+}
+
+export async function listConversations(): Promise<ConversationPublic[]> {
+  const res = await request<{ items: ConversationPublic[] }>("/api/v1/conversations");
+  return res.items ?? [];
+}
+
+export async function createConversation(payload: {
+  type: "dm" | "group";
+  other_user_id?: string | null;
+  name?: string | null;
+  participant_user_ids?: string[];
+}): Promise<ConversationPublic> {
+  return request<ConversationPublic>("/api/v1/conversations", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getConversation(conversationId: string): Promise<ConversationPublic> {
+  return request<ConversationPublic>(`/api/v1/conversations/${conversationId}`);
+}
+
+export async function updateConversation(
+  conversationId: string,
+  payload: { name?: string | null; image_url?: string | null }
+): Promise<ConversationPublic> {
+  return request<ConversationPublic>(`/api/v1/conversations/${conversationId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function addParticipant(conversationId: string, userId: string): Promise<ConversationPublic> {
+  return request<ConversationPublic>(`/api/v1/conversations/${conversationId}/participants`, {
+    method: "POST",
+    body: JSON.stringify({ user_id: userId }),
+  });
+}
+
+export async function removeParticipant(conversationId: string, userId: string): Promise<void> {
+  await request<unknown>(`/api/v1/conversations/${conversationId}/participants/${userId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listMessages(
+  conversationId: string,
+  limit = 50,
+  beforeId?: string | null
+): Promise<MessagePublic[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (beforeId) params.set("before_id", beforeId);
+  const res = await request<{ items: MessagePublic[] }>(`/api/v1/conversations/${conversationId}/messages?${params}`);
+  return res.items ?? [];
+}
+
+export async function sendMessage(conversationId: string, content: string): Promise<MessagePublic> {
+  return request<MessagePublic>(`/api/v1/conversations/${conversationId}/messages`, {
+    method: "POST",
+    body: JSON.stringify({ content }),
+  });
+}
+
+export async function uploadConversationImage(conversationId: string, file: File): Promise<ConversationPublic> {
+  const formData = new FormData();
+  formData.append("file", file);
+  const path = `/api/v1/conversations/${conversationId}/image`;
+  const res = await uploadWithAuthRetry(path, formData);
+  const data = (await res.json().catch(() => ({}))) as ConversationPublic | ApiError;
+  if (!res.ok) {
+    throw new Error((data as ApiError)?.error?.message ?? `Upload failed: ${res.status}`);
+  }
+  return data as ConversationPublic;
+}
+
+// --- Rooms ---
 export interface RoomParticipant {
   id: string;
   username: string;
@@ -316,6 +533,7 @@ export interface RoomParticipant {
 export interface RoomPublic {
   id: string;
   owner_id: string;
+  owner_username?: string | null;
   name: string;
   description: string | null;
   max_participants: number;
@@ -326,6 +544,7 @@ export interface RoomPublic {
   background_image_url?: string | null;
   created_at: string;
   participants: RoomParticipant[];
+  online_count?: number | null;
 }
 
 export interface RoomCreatePayload {
@@ -333,6 +552,7 @@ export interface RoomCreatePayload {
   description?: string | null;
   max_participants?: number;
   is_public?: boolean;
+  password?: string | null;
   study_duration_minutes?: number;
   break_duration_minutes?: number;
 }
@@ -365,10 +585,16 @@ export async function listRooms(): Promise<RoomPublic[]> {
   return res.items;
 }
 
-export async function joinRoom(roomCode: string): Promise<RoomPublic> {
+export async function joinRoom(
+  roomCode: string,
+  password?: string | null
+): Promise<RoomPublic> {
   return request<RoomPublic>("/api/v1/rooms/join", {
     method: "POST",
-    body: JSON.stringify({ room_code: roomCode }),
+    body: JSON.stringify({
+      room_code: roomCode,
+      password: password ?? undefined,
+    }),
   });
 }
 
@@ -387,10 +613,35 @@ export interface RoomPreviewPublic {
   study_duration_minutes: number;
   break_duration_minutes: number;
   background_image_url?: string | null;
+  online_count?: number | null;
+}
+
+export interface DiscoverRoomsParams {
+  limit?: number;
+  min_online?: number;
+  search?: string | null;
+  is_public?: boolean | null;
+  study_duration_minutes?: number | null;
+  break_duration_minutes?: number | null;
+  max_participants?: number | null;
 }
 
 export async function discoverRooms(limit?: number): Promise<RoomPublic[]> {
   const qs = limit != null ? `?limit=${limit}` : "";
+  const res = await request<{ items: RoomPublic[] }>(`/api/v1/rooms/discover${qs}`);
+  return res.items;
+}
+
+export async function discoverActiveRooms(params: DiscoverRoomsParams = {}): Promise<RoomPublic[]> {
+  const sp = new URLSearchParams();
+  if (params.limit != null) sp.set("limit", String(params.limit));
+  if (params.min_online != null) sp.set("min_online", String(params.min_online));
+  if (params.search != null && params.search.trim()) sp.set("search", params.search.trim());
+  if (params.is_public !== undefined && params.is_public !== null) sp.set("is_public", String(params.is_public));
+  if (params.study_duration_minutes != null) sp.set("study_duration_minutes", String(params.study_duration_minutes));
+  if (params.break_duration_minutes != null) sp.set("break_duration_minutes", String(params.break_duration_minutes));
+  if (params.max_participants != null) sp.set("max_participants", String(params.max_participants));
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
   const res = await request<{ items: RoomPublic[] }>(`/api/v1/rooms/discover${qs}`);
   return res.items;
 }
@@ -598,6 +849,7 @@ export interface RoomAIChatResponse {
   scope: "shared" | "personal";
   answer: string;
   citations: RoomAICitation[];
+  source?: "notebooklm" | "room_sources" | null;
 }
 
 export interface RoomKnowledgeSource {
@@ -704,11 +956,26 @@ export async function generateRoomAIArtifact(payload: {
   });
 }
 
+export async function saveRoomAIPodcast(payload: {
+  room_id: string;
+  script: string;
+  title?: string | null;
+}): Promise<RoomAIArtifact> {
+  return request<RoomAIArtifact>(`/api/v1/rooms/${payload.room_id}/ai/podcast`, {
+    method: "POST",
+    body: JSON.stringify({
+      script: payload.script,
+      title: payload.title ?? undefined,
+    }),
+  });
+}
+
 export async function generateRoomAudioOverview(payload: {
   room_id: string;
   question: string;
   scope?: "shared" | "personal";
   thread_id?: string | null;
+  audio_style?: "overview" | "podcast";
 }): Promise<RoomAIArtifact> {
   return request<RoomAIArtifact>(`/api/v1/rooms/${payload.room_id}/ai/audio-overview`, {
     method: "POST",
@@ -716,6 +983,7 @@ export async function generateRoomAudioOverview(payload: {
       question: payload.question,
       scope: payload.scope ?? "personal",
       thread_id: payload.thread_id ?? null,
+      audio_style: payload.audio_style ?? null,
     }),
   });
 }
@@ -836,17 +1104,28 @@ export interface ForumPostAttachment {
   uploaded_at: string;
 }
 
+export interface ForumCommunityPublic {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  owner_id: string;
+  created_at: string;
+  updated_at: string;
+  owner?: { id: string; username: string } | null;
+}
+
 export interface ForumPostComment {
   id: string;
   post_id: string;
   parent_comment_id?: string | null;
   author_id: string;
   content: string;
-  like_count: number;
+  score: number;
+  user_vote: number;
   created_at: string;
   updated_at: string;
   author?: { id: string; username: string } | null;
-  liked_by_user: boolean;
   attachments?: ForumPostCommentAttachment[];
 }
 
@@ -858,13 +1137,15 @@ export interface ForumPostPublic {
   content: string | null;
   excerpt: string | null;
   category: string;
+  community_id: string | null;
+  community?: ForumCommunityPublic | null;
   view_count: number;
-  like_count: number;
+  score: number;
+  user_vote: number;
   comment_count: number;
   created_at: string;
   updated_at: string;
   author?: { id: string; username: string } | null;
-  liked_by_user: boolean;
   attachments: ForumPostAttachment[];
   comments: ForumPostComment[];
 }
@@ -875,17 +1156,65 @@ export interface ForumPostCreatePayload {
   content?: string | null;
   excerpt?: string | null;
   category?: string;
+  community_id?: string | null;
+}
+
+export type ForumPostSort = "new" | "top" | "hot";
+
+export type ForumTopTime = "day" | "week" | "month" | "all";
+
+export interface ListForumPostsParams {
+  limit?: number;
+  offset?: number;
+  category?: string | null;
+  community_id?: string | null;
+  community_slug?: string | null;
+  sort?: ForumPostSort;
+  top_time?: ForumTopTime | null;
+  q?: string | null;
+}
+
+export async function listForumCommunities(
+  params?: { search?: string; limit?: number; offset?: number }
+): Promise<{ items: ForumCommunityPublic[] }> {
+  const searchParams = new URLSearchParams();
+  if (params?.search) searchParams.set("search", params.search);
+  if (params?.limit != null) searchParams.set("limit", String(params.limit));
+  if (params?.offset != null) searchParams.set("offset", String(params.offset));
+  const qs = searchParams.toString() ? `?${searchParams}` : "";
+  return request<{ items: ForumCommunityPublic[] }>(`/api/v1/forum/communities${qs}`);
+}
+
+export async function getForumCommunity(slug: string): Promise<ForumCommunityPublic> {
+  return request<ForumCommunityPublic>(`/api/v1/forum/communities/${encodeURIComponent(slug)}`);
+}
+
+export async function createForumCommunity(payload: {
+  name: string;
+  slug: string;
+  description?: string | null;
+}): Promise<ForumCommunityPublic> {
+  return request<ForumCommunityPublic>("/api/v1/forum/communities", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function listForumPosts(
   limit?: number,
   offset?: number,
-  category?: string | null
+  category?: string | null,
+  extra?: Partial<ListForumPostsParams>
 ): Promise<{ items: ForumPostPublic[]; total: number }> {
   const params = new URLSearchParams();
   if (limit != null) params.set("limit", String(limit));
   if (offset != null) params.set("offset", String(offset));
   if (category) params.set("category", category);
+  if (extra?.community_id) params.set("community_id", extra.community_id);
+  if (extra?.community_slug) params.set("community_slug", extra.community_slug);
+  if (extra?.sort) params.set("sort", extra.sort);
+  if (extra?.top_time) params.set("top_time", extra.top_time);
+  if (extra?.q) params.set("q", extra.q);
   const qs = params.toString() ? `?${params}` : "";
   return request<{ items: ForumPostPublic[]; total: number }>(
     `/api/v1/forum${qs}`
@@ -905,12 +1234,13 @@ export async function createForumPost(
   });
 }
 
-export async function toggleForumLike(
-  postId: string
-): Promise<{ liked: boolean }> {
-  return request<{ liked: boolean }>(`/api/v1/forum/${postId}/like`, {
+export async function setForumPostVote(
+  postId: string,
+  value: 1 | -1 | 0
+): Promise<{ value: number }> {
+  return request<{ value: number }>(`/api/v1/forum/${postId}/vote`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify({ value }),
   });
 }
 
@@ -960,12 +1290,13 @@ export async function createForumComment(
   });
 }
 
-export async function toggleForumCommentLike(
-  commentId: string
-): Promise<{ liked: boolean }> {
-  return request<{ liked: boolean }>(`/api/v1/forum/comments/${commentId}/like`, {
+export async function setForumCommentVote(
+  commentId: string,
+  value: 1 | -1 | 0
+): Promise<{ value: number }> {
+  return request<{ value: number }>(`/api/v1/forum/comments/${commentId}/vote`, {
     method: "POST",
-    body: JSON.stringify({}),
+    body: JSON.stringify({ value }),
   });
 }
 

@@ -24,10 +24,13 @@ from cozystudy.app.presentation.api.v1.auth import router as auth_router
 from cozystudy.app.presentation.api.v1.forum import router as forum_router
 from cozystudy.app.presentation.api.v1.notes import router as notes_router
 from cozystudy.app.presentation.api.v1.notebooklm import router as notebooklm_router
+from cozystudy.app.presentation.api.v1.conversations import router as conversations_router
+from cozystudy.app.presentation.api.v1.friends import router as friends_router
 from cozystudy.app.presentation.api.v1.rooms import router as rooms_router
 from cozystudy.app.presentation.api.v1.todos import router as todos_router
 from cozystudy.app.presentation.api.v1.spotify import router as spotify_router
 from cozystudy.app.presentation.api.v1.users import router as users_router
+from cozystudy.app.presentation.api.websocket.presence import router as ws_presence_router
 from cozystudy.app.presentation.api.websocket.rooms import router as ws_rooms_router
 from cozystudy.app.presentation.middleware.csrf_middleware import CSRFMiddleware
 from cozystudy.app.presentation.middleware.rate_limit_middleware import RateLimitMiddleware
@@ -160,6 +163,8 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router, prefix=API_V1_PREFIX)
     app.include_router(users_router, prefix=API_V1_PREFIX)
+    app.include_router(friends_router, prefix=API_V1_PREFIX)
+    app.include_router(conversations_router, prefix=API_V1_PREFIX)
     app.include_router(audio_router, prefix=API_V1_PREFIX)
     app.include_router(rooms_router, prefix=API_V1_PREFIX)
     app.include_router(spotify_router, prefix=API_V1_PREFIX)
@@ -169,6 +174,7 @@ def create_app() -> FastAPI:
     app.include_router(forum_router, prefix=API_V1_PREFIX)
     app.include_router(todos_router, prefix=API_V1_PREFIX)
     app.include_router(ws_rooms_router, prefix=API_V1_PREFIX)
+    app.include_router(ws_presence_router, prefix=API_V1_PREFIX)
 
     log.info("app_started")
     return app

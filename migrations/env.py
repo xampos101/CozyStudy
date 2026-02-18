@@ -21,7 +21,10 @@ from cozystudy.app.infrastructure.database.base import Base
 from cozystudy.app.infrastructure.database.models import (  # noqa: F401
     ai_chat,
     auth,
+    conversation,
+    forum_community,
     forum_post,
+    friend_request,
     note,
     room_chat,
     spotify,

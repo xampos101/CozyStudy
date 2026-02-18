@@ -28,6 +28,17 @@ SYNTHESIS_CONCURRENCY = 4
 SYNTHESIS_TIMEOUT_SECONDS = 35
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[\.\!\?;·])\s+")
 
+# Speaker labels to strip so TTS does not say "Speaker 1" literally (English and Greek).
+_SPEAKER_LABEL_RE = re.compile(
+    r"^\s*(?:"
+    r"Speaker\s*\d+\s*:|"
+    r"Εκφωνητής\s*\d+\s*:|"
+    r"Host\s*[AB]\s*:|"
+    r"Παρουσιαστής\s*\d+\s*:"
+    r")\s*",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class PodcastSegment:
@@ -83,6 +94,16 @@ def _resolve_ffmpeg_executable() -> str:
     return "ffmpeg"
 
 
+def strip_speaker_labels(text: str) -> str:
+    """
+    Remove leading speaker labels from each line so TTS does not say them literally.
+    Handles Speaker 1:, Εκφωνητής 1:, Host A:, etc. (English and Greek).
+    """
+    lines = text.split("\n")
+    cleaned = [_SPEAKER_LABEL_RE.sub("", line).strip() for line in lines]
+    return "\n".join(cleaned)
+
+
 def split_podcast_script(script: str) -> list[str]:
     """
     Split podcast script into sentence-like segments.
@@ -93,7 +114,8 @@ def split_podcast_script(script: str) -> list[str]:
     Returns:
         list[str]: Normalized non-empty segments.
     """
-    normalized = re.sub(r"\s+", " ", script).strip()
+    normalized = strip_speaker_labels(script)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
     if not normalized:
         return []
     return [segment.strip() for segment in _SENTENCE_SPLIT_RE.split(normalized) if segment.strip()]
@@ -102,6 +124,7 @@ def split_podcast_script(script: str) -> list[str]:
 def build_podcast_segments(script: str, *, max_segments: int = DEFAULT_MAX_SEGMENTS) -> list[PodcastSegment]:
     """
     Build alternating host segments from a script.
+    Speaker labels (e.g. Speaker 1:, Εκφωνητής 1:) are stripped so TTS does not say them.
 
     Args:
         script: Raw podcast script.
@@ -110,7 +133,8 @@ def build_podcast_segments(script: str, *, max_segments: int = DEFAULT_MAX_SEGME
     Returns:
         list[PodcastSegment]: Ordered host segments.
     """
-    cleaned = re.sub(r"\s+", " ", script).strip()
+    cleaned = strip_speaker_labels(script)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if not cleaned:
         raise ValidationError(code="podcast_script_empty", message="Podcast script is empty.", http_status=400)
     if len(cleaned) > MAX_SCRIPT_LENGTH:
@@ -156,9 +180,14 @@ async def _synthesize_segment(*, segment: PodcastSegment, output_dir: Path, sema
     return output_path
 
 
+# Pause between the two speakers for a natural conversation feel.
+SILENCE_DURATION_SECONDS = 1.0
+
+
 def _merge_mp3_files(segment_paths: list[Path]) -> bytes:
     """
     Merge ordered MP3 segment files into a single MP3 payload.
+    Inserts a short silence (0.5s) between consecutive segments for natural pacing.
     """
     if not segment_paths:
         raise ValidationError(code="podcast_no_segments", message="No podcast segments to merge.", http_status=400)
@@ -168,11 +197,29 @@ def _merge_mp3_files(segment_paths: list[Path]) -> bytes:
             tmp = Path(tmp_dir)
             list_file = tmp / "segments.txt"
             out_file = tmp / "merged.mp3"
-            # ffmpeg concat demuxer input file format
-            list_file.write_text(
-                "\n".join(f"file '{p.resolve().as_posix()}'" for p in segment_paths),
-                encoding="utf-8",
+            # Optional: insert silence between segments (e.g. 0.5s)
+            silence_file = tmp / "silence.mp3"
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+                    "-t", str(SILENCE_DURATION_SECONDS),
+                    "-acodec", "libmp3lame", "-q:a", "2",
+                    str(silence_file),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
             )
+            # Build concat list: seg0, silence, seg1, silence, ..., segN
+            lines: list[str] = []
+            for i, p in enumerate(segment_paths):
+                lines.append(f"file '{p.resolve().as_posix()}'")
+                if i < len(segment_paths) - 1:
+                    lines.append(f"file '{silence_file.resolve().as_posix()}'")
+            list_file.write_text("\n".join(lines), encoding="utf-8")
             subprocess.run(
                 [
                     ffmpeg_bin,

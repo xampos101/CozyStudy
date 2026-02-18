@@ -50,6 +50,7 @@ async def delete_user_data(
             email=anon_email,
             full_name=None,
             avatar_url=None,
+            bio=None,
             is_active=False,
             is_verified=False,
             email_encrypted=None,
