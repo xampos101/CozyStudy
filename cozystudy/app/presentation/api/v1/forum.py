@@ -187,7 +187,7 @@ async def create_forum_community(
             message="A community with this slug already exists.",
             http_status=409,
         )
-    community = await repo.create(name=req.name.strip(), slug=slug, description=req.description.strip() or None, owner_id=current_user.id)
+    community = await repo.create(name=req.name.strip(), slug=slug, description=(req.description or "").strip() or None, owner_id=current_user.id)
     await session.commit()
     refreshed = await repo.get_by_slug(slug)
     return _community_to_public(refreshed or community)

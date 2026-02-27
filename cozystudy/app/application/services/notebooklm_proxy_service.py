@@ -93,7 +93,10 @@ class NotebookLMProxyService:
             _log.exception("notebooklm_tool_call_failed", extra={"tool_name": tool_name})
             raise AppError(
                 code="notebooklm_unavailable",
-                message="NotebookLM engine is unavailable. Ensure MCP server is running.",
+                message=(
+                    "NotebookLM engine is unavailable. Ensure the MCP server is running at NOTEBOOKLM_MCP_URL, "
+                    "or set NOTEBOOKLM_ENABLED=false in .env to use Groq only."
+                ),
                 http_status=503,
             ) from exc
         text = self._extract_text(result)

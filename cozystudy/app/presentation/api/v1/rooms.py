@@ -820,9 +820,7 @@ async def room_ai_chat(
         thread.updated_at = datetime.now(UTC).replace(tzinfo=None)
         try:
             query_result = await NotebookLMProxyService(settings).query(req.question)
-        except AppError:
-            raise
-        except OSError as e:
+        except (AppError, OSError) as e:
             _log.warning("notebooklm_unavailable_room_ai room_id=%s: %s", room_id, str(e))
             thread_id, answer, citations = await chat_with_room_knowledge(
                 session,

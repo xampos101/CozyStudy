@@ -69,8 +69,12 @@ No external TTS API key is required for this flow.
 
 CozyStudy can run AI Chat and Room AI through a LlamaNotebookLM MCP server (backend-proxy mode).
 
-1) Start NotebookLM MCP server first (default: `http://127.0.0.1:8001/mcp`)
-2) Then start CozyStudy backend on `:8000`
+**To use Groq only (no NotebookLM):** leave `NOTEBOOKLM_ENABLED=false` in `.env` (default). You will see "NotebookLM engine is unavailable" only if `NOTEBOOKLM_ENABLED=true` but the MCP server is not running—in that case set `NOTEBOOKLM_ENABLED=false` to use Groq only.
+
+**To use NotebookLM:**
+
+1) Start the MCP server first (e.g. from `LlamaNotebookLM/notebookllama-main`: `uv run src/notebookllama/server.py`; ensure it listens on the port used in `NOTEBOOKLM_MCP_URL`, e.g. 8001).
+2) Then start CozyStudy backend on `:8000`.
 
 Environment variables in CozyStudy `.env`:
 
@@ -87,7 +91,7 @@ When this mode is enabled:
 - AI Chat queries are proxied to NotebookLM `query_index_tool`
 - Room AI chat queries are proxied to NotebookLM `query_index_tool`
 - Room/Chat source uploads are also sent to NotebookLM `process_file_tool` in background
-- If NotebookLM MCP is down, AI endpoints return service-unavailable style errors
+- If NotebookLM MCP is down, AI endpoints return 503 with a message; set `NOTEBOOKLM_ENABLED=false` to fall back to Groq only
 
 ### Frontend
 
